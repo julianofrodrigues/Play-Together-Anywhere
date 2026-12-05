@@ -1,0 +1,46 @@
+[package]
+name = "play-together-anywhere"
+version = "0.2.0"
+description = "Play Together Anywhere"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT"
+
+[lib]
+name = "play_together_anywhere_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+hex = "0.4"
+rand = "0.8"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+# Cofre nativo: Windows Credential Manager, macOS Keychain, Secret Service (Linux).
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+# Servidor LAN (HTTP + WebSocket) para os controles de celular.
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "ws", "query"] }
+tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+local-ip-address = "0.6"
+
+# Gamepad virtual (ViGEmBus) só existe no Windows.
+[target.'cfg(windows)'.dependencies]
+vigem-client = "0.1"
+
+[dev-dependencies]
+# Cliente WebSocket para o teste ponta a ponta do servidor (mesma versão usada pelo axum 0.7).
+tokio-tungstenite = "0.24"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

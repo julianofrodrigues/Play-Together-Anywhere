@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark-redmagic">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Play Together Anywhere</title>
+    <script>
+      // Aplica o tema salvo antes da primeira pintura, evitando flash de tema errado.
+      try {
+        var t = localStorage.getItem("pta:theme");
+        if (t === "dark-redmagic" || t === "light-xbox360") {
+          document.documentElement.dataset.theme = t;
+        }
+      } catch (_) {}
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

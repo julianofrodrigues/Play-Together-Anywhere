@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#07070a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Controle · Play Together Anywhere</title>
+    <link rel="stylesheet" href="/controller.css" />
+  </head>
+  <body>
+    <!-- Tela de código (quem abriu o endereço sem o QR Code) -->
+    <section id="join" class="screen" hidden>
+      <form id="join-form" class="card" autocomplete="off">
+        <h1>Conectar ao PC</h1>
+        <p class="muted">Digite o código de 6 dígitos que aparece no PC, embaixo do QR Code.</p>
+        <label>
+          Código
+          <input id="pin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required />
+        </label>
+        <label>
+          Seu nome
+          <input id="name" maxlength="24" />
+        </label>
+        <button type="submit" class="primary">Conectar</button>
+        <p id="join-error" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <!-- Conectando / erro / desconectado -->
+    <section id="status" class="screen" hidden>
+      <div class="card">
+        <h1 id="status-title">Conectando…</h1>
+        <p id="status-text" class="muted"></p>
+        <button id="status-retry" class="primary" hidden>Conectar de novo</button>
+      </div>
+    </section>
+
+    <!-- Aviso para girar o celular (só aparece em retrato, via CSS) -->
+    <section id="rotate" class="screen">
+      <div class="card">
+        <div class="rotate-icon" aria-hidden="true">⟳</div>
+        <h1>Gire o celular</h1>
+        <p class="muted">O controle funciona com o celular deitado (modo paisagem).</p>
+      </div>
+    </section>
+
+    <!-- Controle -->
+    <main id="pad" hidden>
+      <header class="bar">
+        <span id="slot" class="slot">P?</span>
+        <span id="mode" class="muted">Toque</span>
+        <span class="spacer"></span>
+        <button id="btn-vibrate" class="chip" type="button" aria-pressed="true">Vibração</button>
+        <button id="btn-fullscreen" class="chip" type="button">Tela cheia</button>
+      </header>
+
+      <p id="pad-warning" class="warning" hidden></p>
+
+      <!-- Manete física conectada: botões da tela ficam ocultos -->
+      <section id="physical" class="physical" hidden>
+        <div class="card">
+          <h1>Manete conectada</h1>
+          <p id="physical-name" class="muted"></p>
+          <p class="muted">Os comandos da manete estão sendo enviados ao PC. Desconecte-a para voltar aos botões da tela.</p>
+        </div>
+      </section>
+
+      <section id="touch" class="touch">
+        <div class="shoulders shoulders--left">
+          <div class="btn trigger" data-trigger="lt">LT</div>
+          <div class="btn bumper" data-btn="LB">LB</div>
+        </div>
+        <div class="shoulders shoulders--right">
+          <div class="btn bumper" data-btn="RB">RB</div>
+          <div class="btn trigger" data-trigger="rt">RT</div>
+        </div>
+
+        <div class="zone zone--lstick">
+          <div class="stick" data-stick="left"><div class="knob"></div></div>
+          <div class="btn small" data-btn="LS">L3</div>
+        </div>
+
+        <div class="zone zone--dpad">
+          <div class="dpad" data-dpad>
+            <span class="dpad__up"></span><span class="dpad__down"></span>
+            <span class="dpad__left"></span><span class="dpad__right"></span>
+          </div>
+        </div>
+
+        <div class="zone zone--center">
+          <div class="btn small" data-btn="SELECT">⧉ Select</div>
+          <div class="btn small" data-btn="START">☰ Start</div>
+        </div>
+
+        <div class="zone zone--face">
+          <div class="face">
+            <div class="btn face__y" data-btn="Y">Y</div>
+            <div class="btn face__x" data-btn="X">X</div>
+            <div class="btn face__b" data-btn="B">B</div>
+            <div class="btn face__a" data-btn="A">A</div>
+          </div>
+        </div>
+
+        <div class="zone zone--rstick">
+          <div class="btn small" data-btn="RS">R3</div>
+          <div class="stick" data-stick="right"><div class="knob"></div></div>
+        </div>
+      </section>
+
+      <p id="gamepad-hint" class="hint muted"></p>
+    </main>
+
+    <script src="/controller.js"></script>
+  </body>
+</html>

@@ -1,0 +1,67 @@
+# ---------------------------------------------------------------------------
+# Dados sensíveis: nunca versionar
+# ---------------------------------------------------------------------------
+# Variáveis de ambiente e configurações locais (o modelo .env.example é permitido)
+.env
+.env.*
+!.env.example
+*.local
+
+# Chaves, certificados e assinatura de builds (Tauri updater, Windows, Android/iOS)
+*.key
+*.pem
+*.p12
+*.pfx
+*.pk8
+*.jks
+*.keystore
+*.mobileprovision
+*.cer
+*.crt
+id_rsa*
+id_ed25519*
+*.pub.key
+tauri.*.key
+.tauri/
+
+# Credenciais e segredos genéricos
+secrets/
+credentials*.json
+service-account*.json
+*.secret
+*.secrets
+
+# Configurações do Kiro que podem conter tokens (MCP)
+.kiro/settings/
+
+# Identidade local de testes, caso alguém exporte para arquivo
+identity*.json
+
+# ---------------------------------------------------------------------------
+# Dependências e builds
+# ---------------------------------------------------------------------------
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# ---------------------------------------------------------------------------
+# Logs, temporários e relatórios
+# ---------------------------------------------------------------------------
+*.log
+npm-debug.log*
+*.tsbuildinfo
+coverage/
+out_*.txt
+*.tmp
+
+# ---------------------------------------------------------------------------
+# Editor e sistema operacional
+# ---------------------------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

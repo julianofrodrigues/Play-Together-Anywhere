@@ -1,0 +1,102 @@
+/*
+ * Design tokens. Componentes usam apenas `var(--...)`, nunca cores literais.
+ * O tema é escolhido por `<html data-theme="...">`; trocar o atributo
+ * reaplica todas as variáveis de uma vez, sem transições.
+ */
+
+/* Tokens independentes de tema */
+:root {
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Mono", "SF Mono", Consolas, monospace;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --text-sm: 0.8125rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.25rem;
+  --text-xl: 2rem;
+}
+
+/* ---------- dark-redmagic (padrão) ---------- */
+:root,
+:root[data-theme="dark-redmagic"] {
+  color-scheme: dark;
+
+  --bg: #07070a;
+  --surface: #11131a;
+  --surface-raised: #181b24;
+  --border: #3a1a20;
+  --border-strong: #b91c1c;
+
+  --text: #e9eaf0;
+  --text-muted: #8a8e9c;
+
+  --accent: #b91c1c;
+  --accent-bright: #ef233c;
+  --on-accent: #ffffff;
+  --focus-ring: #ef233c;
+
+  --ok: #3ddc84;
+  --danger: #ef233c;
+
+  --glow: 0 0 14px rgb(239 35 60 / 0.35);
+  --bg-decoration: radial-gradient(ellipse at 85% -10%, rgb(185 28 28 / 0.22), transparent 55%);
+
+  /* Cantos cortados em ângulo; `--cut` é o recuo do corte. */
+  --cut: 14px;
+  --radius: 0;
+  --panel-clip: polygon(
+    var(--cut) 0,
+    100% 0,
+    100% calc(100% - var(--cut)),
+    calc(100% - var(--cut)) 100%,
+    0 100%,
+    0 var(--cut)
+  );
+  /* Recuo menor no interior para a diagonal manter ~1px de borda. */
+  --panel-clip-inner: polygon(
+    calc(var(--cut) - 0.41px) 0,
+    100% 0,
+    100% calc(100% - var(--cut) + 0.41px),
+    calc(100% - var(--cut) + 0.41px) 100%,
+    0 100%,
+    0 calc(var(--cut) - 0.41px)
+  );
+  --button-clip: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+}
+
+/* ---------- light-xbox360 ---------- */
+:root[data-theme="light-xbox360"] {
+  color-scheme: light;
+
+  --bg: #f3f5f4;
+  --surface: #ffffff;
+  --surface-raised: #f8faf8;
+  --border: #d3dad4;
+  --border-strong: #107c10;
+
+  --text: #182018;
+  --text-muted: #566257;
+
+  --accent: #107c10;
+  --accent-bright: #22a822;
+  --on-accent: #ffffff;
+  --focus-ring: #22a822;
+
+  --ok: #107c10;
+  --danger: #b3261e;
+
+  --glow: 0 1px 2px rgb(24 32 24 / 0.12);
+  --bg-decoration: linear-gradient(180deg, #ffffff 0, rgb(255 255 255 / 0) 220px);
+
+  --cut: 0px;
+  --radius: 10px;
+  --panel-clip: none;
+  --panel-clip-inner: none;
+  --button-clip: none;
+}
