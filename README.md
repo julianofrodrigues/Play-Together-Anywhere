@@ -8,6 +8,26 @@ Play Together Anywhere é um projeto open-source para jogar junto com amigos em 
 
 A v0.2.0 transforma até 4 celulares em controles de Xbox para o PC. Para o jogo, cada celular aparece como um controle Xbox 360 com fio comum.
 
+## ⬇️ Baixar e instalar (para quem só quer usar)
+
+Você não precisa instalar Node, Rust nem nada de programação.
+
+1. Abra a página **[Releases](../../releases/latest)** do projeto.
+2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.2.0_x64-setup.exe`**.
+3. Dê dois cliques no arquivo baixado e siga o instalador.
+   - Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo**. O aviso aparece porque o app ainda não tem assinatura digital paga.
+4. Abra o **Play Together Anywhere** pelo menu Iniciar.
+5. Para usar o celular como controle nos jogos, instale também o driver **ViGEmBus** (veja [Antes da primeira vez](#antes-da-primeira-vez-só-no-windows-uma-vez-só)).
+
+| Arquivo | Para quem |
+| --- | --- |
+| `Play Together Anywhere_0.2.0_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
+| `Play Together Anywhere_0.2.0_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
+| `Play Together Anywhere 0.2.0 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
+| `SHA256SUMS.txt` | Opcional: confere se o download não foi corrompido |
+
+Requisitos: Windows 10 ou 11, 64 bits.
+
 ## Novidades da v0.2.0
 
 - **Celular como controle.** O celular abre uma página servida pelo próprio PC, na rede local. Não é preciso instalar nenhum app no celular.
@@ -179,7 +199,10 @@ Digite um Nick (3 a 20 caracteres: letras, números, `_` ou `-`) e clique em **C
 
 ```bash
 npm run tauri build
+powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 ```
+
+O primeiro comando gera os instaladores em `src-tauri/target/release/bundle/`. O segundo copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag `v0.2.0` e anexe os arquivos dessa pasta. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
 
 ### Testes do backend
 

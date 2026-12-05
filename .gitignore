@@ -52,6 +52,7 @@ src-tauri/gen/
 npm-debug.log*
 *.tsbuildinfo
 coverage/
+release/
 out_*.txt
 *.tmp
 
