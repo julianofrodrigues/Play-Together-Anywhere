@@ -34,6 +34,8 @@ export interface ControllerDevice {
   name: string;
   method: "qr" | "code";
   source: "touch" | "gamepad";
+  /** "xinput" = Xbox 360 virtual; "dinput" = DualShock 4 virtual. */
+  mode: "xinput" | "dinput";
   connectedAt: number;
   virtualPad: boolean;
   padError: string | null;

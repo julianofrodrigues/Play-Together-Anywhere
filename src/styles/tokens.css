@@ -1,5 +1,8 @@
 /*
  * Design tokens. Componentes usam apenas `var(--...)`, nunca cores literais.
+ * Este arquivo também é servido ao celular (/tokens.css, embutido em
+ * src-tauri/src/server.rs), então a página do controle usa exatamente as
+ * mesmas cores do PC. Mudanças aqui exigem recompilar o Rust.
  * O tema é escolhido por `<html data-theme="...">`; trocar o atributo
  * reaplica todas as variáveis de uma vez, sem transições.
  */
@@ -74,9 +77,10 @@
 :root[data-theme="light-xbox360"] {
   color-scheme: light;
 
-  --bg: #f3f5f4;
-  --surface: #ffffff;
-  --surface-raised: #f8faf8;
+  /* v0.2.1: fundos em off-white/creme (antes #f3f5f4, #ffffff e #f8faf8). */
+  --bg: #efeadf;
+  --surface: #faf6ee;
+  --surface-raised: #f4efe4;
   --border: #d3dad4;
   --border-strong: #107c10;
 
@@ -92,7 +96,7 @@
   --danger: #b3261e;
 
   --glow: 0 1px 2px rgb(24 32 24 / 0.12);
-  --bg-decoration: linear-gradient(180deg, #ffffff 0, rgb(255 255 255 / 0) 220px);
+  --bg-decoration: linear-gradient(180deg, #f7f2e8 0, rgb(247 242 232 / 0) 220px);
 
   --cut: 0px;
   --radius: 10px;

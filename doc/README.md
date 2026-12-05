@@ -1,6 +1,6 @@
 # Documentação
 
-Documentação técnica do Play Together Anywhere (versão atual: v0.2.0).
+Documentação técnica do Play Together Anywhere (versão atual: v0.2.1).
 
 | Documento | Conteúdo |
 | --- | --- |

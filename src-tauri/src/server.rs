@@ -3,7 +3,7 @@
 //! Escuta em todas as interfaces (`0.0.0.0`), na primeira porta livre entre
 //! 47800 e 47809, e serve:
 //! - `GET /`               página do controle para o celular
-//! - `GET /controller.js`  e `/controller.css`
+//! - `GET /controller.js`, `/controller.css` e `/tokens.css` (paleta do PC)
 //! - `GET /health`         responde "ok"
 //! - `GET /ws`             WebSocket do controle (pacotes de 16 bytes, ver `protocol.rs`)
 //!
@@ -28,6 +28,7 @@ use tauri::State;
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::controllers::{Credential, Hub, JoinRequest, ServerMsg};
+use crate::gamepad::PadKind;
 
 const PORT_RANGE: std::ops::RangeInclusive<u16> = 47800..=47809;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
@@ -37,6 +38,9 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_WS_MESSAGE: usize = 1024;
 const MAX_BAD_PACKETS: u32 = 50;
 
+/// Paleta do app do PC. O celular usa o mesmo arquivo, então as cores dos
+/// dois lados não têm como divergir.
+const TOKENS_CSS: &str = include_str!("../../src/styles/tokens.css");
 const INDEX_HTML: &str = include_str!("../controller/index.html");
 const CONTROLLER_JS: &str = include_str!("../controller/controller.js");
 const CONTROLLER_CSS: &str = include_str!("../controller/controller.css");
@@ -175,6 +179,7 @@ fn router(hub: Arc<Hub>) -> Router {
         .route("/", get(index))
         .route("/controller.js", get(|| async { asset(CONTROLLER_JS, "text/javascript; charset=utf-8") }))
         .route("/controller.css", get(|| async { asset(CONTROLLER_CSS, "text/css; charset=utf-8") }))
+        .route("/tokens.css", get(|| async { asset(TOKENS_CSS, "text/css; charset=utf-8") }))
         .route("/health", get(|| async { "ok" }))
         .route("/ws", get(ws_upgrade))
         .with_state(hub)
@@ -225,6 +230,8 @@ struct WsQuery {
     resume: Option<String>,
     cid: String,
     name: Option<String>,
+    /// "xinput" (padrão) ou "dinput".
+    mode: Option<String>,
 }
 
 /// Recusa WebSockets abertos por outros sites (o navegador sempre envia Origin).
@@ -253,7 +260,14 @@ async fn ws_upgrade(
     } else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let req = JoinRequest { credential, client_id: q.cid, name: q.name.unwrap_or_default() };
+    let mode = match q.mode.as_deref() {
+        None => PadKind::Xinput,
+        Some(m) => match PadKind::from_query(m) {
+            Some(k) => k,
+            None => return StatusCode::BAD_REQUEST.into_response(),
+        },
+    };
+    let req = JoinRequest { credential, client_id: q.cid, name: q.name.unwrap_or_default(), mode };
     ws.max_message_size(MAX_WS_MESSAGE)
         .max_frame_size(MAX_WS_MESSAGE)
         .on_upgrade(move |socket| session(socket, hub, req))
@@ -390,14 +404,7 @@ mod tests {
                 seq: 3,
             };
             ws.send(TMsg::Binary(packet.encode().to_vec().into())).await.unwrap();
-            for _ in 0..50 {
-                let got = backend.last_states.lock().unwrap().first().map(|s| *s.lock().unwrap());
-                if got == Some(packet.state) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert_eq!(*backend.last_states.lock().unwrap()[0].lock().unwrap(), packet.state);
+            wait_state(&backend, 0, packet.state).await;
             assert_eq!(hub.snapshot().slots[0].device.as_ref().unwrap().name, "Teste");
 
             // PC desconecta: o celular recebe "kicked" e o slot fica livre.
@@ -408,20 +415,182 @@ mod tests {
         });
     }
 
+    /// Espera o estado chegar ao controle simulado `index` (a sessão roda em outra thread).
+    async fn wait_state(backend: &MockBackend, index: usize, expected: PadState) {
+        for _ in 0..100 {
+            if backend.handles().get(index).map(|h| h.state()) == Some(expected) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("estado não chegou: {:?}", backend.handles().get(index).map(|h| h.state()));
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
     #[test]
-    fn rejects_foreign_origin() {
-        let (server, _, _) = start();
+    fn websocket_dinput_mode_and_home_button() {
+        let (server, hub, backend) = start();
         let port = server.port().unwrap();
+        let token = hub.start_pairing();
+        runtime().block_on(async {
+            let url = format!("ws://127.0.0.1:{port}/ws?t={token}&cid=ps&mode=dinput");
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            assert!(msg.contains("\"type\":\"welcome\""), "{msg}");
+            assert_eq!(backend.handles()[0].kind, PadKind::Dinput);
+
+            let packet = InputPacket {
+                flags: crate::protocol::FLAG_DINPUT,
+                state: PadState { buttons: buttons::HOME | buttons::A, ..Default::default() },
+                seq: 0,
+            };
+            ws.send(TMsg::Binary(packet.encode().to_vec().into())).await.unwrap();
+            wait_state(&backend, 0, packet.state).await;
+            assert_eq!(backend.handles().len(), 1, "sem troca de modo, sem novo controle");
+        });
+    }
+
+    /// Faz o handshake de WebSocket à mão e devolve a linha de status.
+    fn raw_upgrade(port: u16, query: &str, origin: Option<&str>) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let origin = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
         write!(
             s,
-            "GET /ws?t=x&cid=a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://evil.example\r\n\
+            "GET /ws?{query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{origin}\
              Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
         )
         .unwrap();
         let mut buf = [0u8; 64];
         let n = s.read(&mut buf).unwrap();
-        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 403"));
+        String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn rejects_foreign_origin() {
+        let (server, _, _) = start();
+        let port = server.port().unwrap();
+        assert!(raw_upgrade(port, "t=x&cid=a", Some("http://evil.example")).starts_with("HTTP/1.1 403"));
+        // Mesmo host, mas com outro esquema/porta, também é outro site.
+        let other_port = format!("http://127.0.0.1:{}", port + 1);
+        assert!(raw_upgrade(port, "t=x&cid=a", Some(&other_port)).starts_with("HTTP/1.1 403"));
+        let same = format!("http://127.0.0.1:{port}");
+        assert!(raw_upgrade(port, "t=x&cid=a", Some(&same)).starts_with("HTTP/1.1 101"));
+    }
+
+    #[test]
+    fn rejects_missing_credential_and_invalid_mode() {
+        let (server, hub, _) = start();
+        let port = server.port().unwrap();
+        let token = hub.start_pairing();
+        assert!(raw_upgrade(port, "cid=a", None).starts_with("HTTP/1.1 401"));
+        assert!(raw_upgrade(port, &format!("t={token}"), None).starts_with("HTTP/1.1 400"), "sem cid");
+        assert!(raw_upgrade(port, &format!("t={token}&cid=a&mode=ps5"), None).starts_with("HTTP/1.1 400"));
+        assert!(hub.snapshot().slots.iter().all(|s| s.device.is_none()));
+    }
+
+    #[test]
+    fn oversized_and_garbage_messages_drop_the_connection() {
+        let (server, hub, backend) = start();
+        let port = server.port().unwrap();
+        let token = hub.start_pairing();
+        runtime().block_on(async {
+            // Mensagem acima de 1 KB: conexão encerrada e slot liberado.
+            let url = format!("ws://127.0.0.1:{port}/ws?t={token}&cid=big");
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            ws.next().await.unwrap().unwrap(); // welcome
+            let _ = ws.send(TMsg::Binary(vec![1u8; 4096].into())).await;
+            let closed = tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some(Ok(m)) = ws.next().await {
+                    if m.is_close() {
+                        break;
+                    }
+                }
+            })
+            .await;
+            assert!(closed.is_ok(), "a conexão deveria fechar");
+
+            // Muitos pacotes inválidos: conexão encerrada; nenhum chegou ao controle.
+            let url = format!("ws://127.0.0.1:{port}/ws?t={token}&cid=junk");
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            for _ in 0..=MAX_BAD_PACKETS {
+                if ws.send(TMsg::Binary(vec![9u8; 16].into())).await.is_err() {
+                    break;
+                }
+            }
+            let closed = tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some(Ok(m)) = ws.next().await {
+                    if m.is_close() {
+                        break;
+                    }
+                }
+            })
+            .await;
+            assert!(closed.is_ok(), "a conexão deveria fechar");
+            assert!(backend.handles().iter().all(|h| h.state() == PadState::default()));
+        });
+        // As sessões encerradas liberam os slots.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(hub.snapshot().slots.iter().all(|s| s.device.is_none()));
+    }
+
+    #[test]
+    fn serves_shared_palette_and_only_known_routes() {
+        let (server, _, _) = start();
+        let port = server.port().unwrap();
+        let css = http_get(port, "/tokens.css");
+        assert!(css.starts_with("HTTP/1.1 200"));
+        assert!(css.to_ascii_lowercase().contains("content-type: text/css"));
+        assert!(css.contains("light-xbox360") && css.contains("dark-redmagic"));
+        for path in ["/../Cargo.toml", "/%2e%2e/Cargo.toml", "/src/server.rs", "/ws/../tokens.css.bak"] {
+            assert!(http_get(port, path).starts_with("HTTP/1.1 404"), "{path}");
+        }
+    }
+
+    /// A página do celular não carrega nada de fora da rede local.
+    #[test]
+    fn controller_page_has_no_external_resources() {
+        for (name, body) in [("html", INDEX_HTML), ("js", CONTROLLER_JS), ("css", CONTROLLER_CSS)] {
+            assert!(!body.contains("https://") && !body.contains("http://"), "{name}");
+        }
+    }
+
+    /// As constantes do controller.js precisam bater com as do Rust.
+    #[test]
+    fn controller_js_constants_match_protocol() {
+        let expect = [
+            ("DPAD_UP", buttons::DPAD_UP),
+            ("DPAD_DOWN", buttons::DPAD_DOWN),
+            ("DPAD_LEFT", buttons::DPAD_LEFT),
+            ("DPAD_RIGHT", buttons::DPAD_RIGHT),
+            ("START", buttons::START),
+            ("SELECT", buttons::SELECT),
+            ("LS", buttons::LS),
+            ("RS", buttons::RS),
+            ("LB", buttons::LB),
+            ("RB", buttons::RB),
+            ("HOME", buttons::HOME),
+            ("A", buttons::A),
+            ("B", buttons::B),
+            ("X", buttons::X),
+            ("Y", buttons::Y),
+        ];
+        for (name, value) in expect {
+            let line = format!("    {name}: {value:#06x},");
+            assert!(CONTROLLER_JS.contains(&line), "falta `{line}` no controller.js");
+        }
+        let flags = [
+            format!("const PROTOCOL_VERSION = {};", crate::protocol::PROTOCOL_VERSION),
+            format!("const FLAG_PHYSICAL = {:#04x};", crate::protocol::FLAG_PHYSICAL_GAMEPAD),
+            format!("const FLAG_DINPUT = {:#04x};", crate::protocol::FLAG_DINPUT),
+        ];
+        for line in flags {
+            assert!(CONTROLLER_JS.contains(&line), "falta `{line}` no controller.js");
+        }
     }
 }

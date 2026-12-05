@@ -11,7 +11,7 @@ Para o guia de uso, veja o [README da raiz](../README.md).
 | `controller/` | Desenha o controle no celular, lê toque e manete física, envia pacotes |
 | `server.rs` | Serve a página, abre o WebSocket, valida `Origin`, limites e tempo de silêncio |
 | `Hub` | Decide quem entra, em qual slot, e repassa a entrada ao controle virtual |
-| `gamepad.rs` | Cria e destrói controles Xbox 360 virtuais |
+| `gamepad.rs` | Cria e destrói controles virtuais Xbox 360 ou DualShock 4, e converte o estado para o DS4 |
 | Frontend Vue | Mostra o QR Code e os slots; envia mover e desconectar |
 
 ## Slots
@@ -67,27 +67,55 @@ Se o mesmo `cid` entra de novo (outra aba, reconexão rápida), a conexão antig
 
 O bit 0 de `flags` indica manete física. O Hub registra isso como `source` (`touch` ou `gamepad`) e o painel mostra o selo correspondente.
 
+## Modo XInput / D-Input (v0.2.1)
+
+Cada celular escolhe o tipo de controle virtual do seu slot:
+
+| Modo | Controle virtual | Layout na tela |
+| --- | --- | --- |
+| `xinput` (padrão) | Xbox 360 com fio | A B X Y, LB/RB, LT/RT, Select/Start, Xbox |
+| `dinput` | DualShock 4 com fio | ✕ ○ □ △ (SVG), L1/R1, L2/R2, Select/Start, Home; destaques azuis no lugar do verde |
+
+- **Entrada:** o modo vem no parâmetro `mode` da URL. O Hub cria direto o controle do tipo certo.
+- **Troca:** o bit `FLAG_DINPUT` de cada pacote. Quando ele difere do modo atual, o Hub:
+  1. envia estado neutro ao controle antigo e o remove;
+  2. cria o do novo tipo no mesmo slot;
+  3. responde `{"type":"mode","mode":...,"padError":...}`.
+- **Limite:** uma troca por segundo por celular (`MODE_SWITCH_COOLDOWN`). Pedidos dentro do intervalo ficam pendentes e são aplicados no pacote seguinte depois dele. O sinal de vida de 1 s garante que esse pacote chegue.
+- **Troca de slots:** o modo pertence ao celular. Se o novo ocupante de um slot usa outro modo, o slot troca o tipo do controle.
+- O estado no Hub é sempre no layout do XInput. `gamepad::to_ds4` faz a conversão no envio ao DS4 (tabela em [protocolo.md](protocolo.md#conversão-para-o-dualshock-4-modo-d-input)).
+- `xinputIndex` só existe no modo XInput. O DS4 não tem índice XInput.
+
+## Botão Home (v0.2.1)
+
+- Bit `0x0400` do pacote. Vai ao Xbox 360 como Guide e ao DS4 como PS (`special = 0x01`).
+- Na tela, fica entre Select e Start. Na manete física, é o botão 16 do mapeamento `standard`.
+- A Steam abre o overlay com esse botão. No Windows, o Guide também pode abrir a Xbox Game Bar. No Android, o sistema pode capturar o botão do meio de uma manete física antes de chegar ao navegador.
+
 ## Controle virtual por sistema
 
 | Sistema | Backend | Observação |
 | --- | --- | --- |
-| Windows | `VigemBackend` (crate `vigem-client`) | Xbox 360 com fio. Exige o driver ViGEmBus |
+| Windows | `VigemBackend` (crate `vigem-client`, recurso `unstable_ds4`) | Xbox 360 ou DualShock 4 com fio. Exige o driver ViGEmBus |
 | Linux, macOS | `MockBackend` | Guarda o último estado, sem dispositivo real. O painel mostra "Modo de desenvolvimento" |
 
 - No Windows, a conexão com o driver é feita na primeira criação de controle e reutilizada. Se o driver não existir, a próxima criação tenta de novo, então instalar o driver com o app aberto funciona.
 - O índice XInput (`xinputIndex`) vem do driver e pode diferir de P1 a P4.
-- `VigemPad` implementa `Send` manualmente (`unsafe`). Os handles do Windows podem trocar de thread, e todo acesso passa pelo mutex do Hub.
+- `XboxPad` e `Ds4Pad` implementam `Send` manualmente (`unsafe`). Os handles do Windows podem trocar de thread, e todo acesso passa pelo mutex do Hub.
+- O `MockBackend` registra o tipo de cada controle criado e se ele ainda está plugado. É isso que os testes de troca de modo verificam.
 
 ## Página do celular
 
 - HTML, CSS e JavaScript puros, sem build.
-- Toque: pointer events com suporte a vários dedos. Arrastar o dedo entre botões troca o botão pressionado. Analógicos têm zona morta de 8%.
+- Toque: pointer events com suporte a vários dedos. Arrastar o dedo entre botões troca o botão pressionado. Com o dedo fora de qualquer controle (vão, canto arredondado), o botão continua pressionado até o dedo sair da tela ou entrar em outro controle. Antes ele soltava, e isso causava o flicker. O DOM só muda quando o estado muda (`setDown`). Analógicos têm zona morta de 8%.
 - D-Pad com 8 setores (diagonais).
 - Manete física: lida pela Gamepad API (mapeamento `standard`). Ao detectar uma, os botões da tela somem. Ao perder, voltam.
 - Envia um pacote a cada mudança (no máximo um por quadro) e um a cada segundo como sinal de vida.
 - Ao ir para segundo plano, solta todos os botões e envia estado neutro.
 - Reconexão automática com espera crescente de 1 s até 8 s.
 - Vibração (se disponível), tela cheia, trava de orientação e bloqueio de suspensão da tela (só em HTTPS, então normalmente indisponível).
+- Barra do topo (v0.2.1): slot, origem (toque/manete), **modo** (XInput/D-Input), **tema** (Escuro/Claro), vibração e tela cheia. Modo e tema ficam em `localStorage` (`pta.mode`, `pta.theme`). Só valores conhecidos são aceitos; qualquer outro volta ao padrão.
+- Os textos de cada layout ficam no HTML, em `.for-xbox` e `.for-ps`, e o CSS mostra os do `data-layout` ativo. O JavaScript não monta nenhum texto de botão. Os símbolos do PlayStation são SVG na mesma caixa, centrados, com o ✕ como referência de tamanho. As cores vêm de `/tokens.css` (veja [temas.md](temas.md#página-do-celular-v021)).
 
 ## Segurança
 
@@ -104,6 +132,11 @@ O bit 0 de `flags` indica manete física. O Hub registra isso como `source` (`to
 | CSP restritiva e `Referrer-Policy: no-referrer` na página | `index()` em `server.rs` |
 | Token removido da barra de endereço ao abrir | `controller.js` |
 | Cabeçalho `Host` só entra na CSP se tiver formato seguro | `safe_host` |
+| `mode` só aceita `xinput` ou `dinput` (400 nos demais) | `ws_upgrade` / `PadKind::from_query` |
+| No máximo 1 troca de modo por segundo por celular | `MODE_SWITCH_COOLDOWN` |
+| Flags desconhecidas zeradas na decodificação | `FLAGS_VALID` |
+| Estado neutro antes de remover qualquer controle virtual | `ensure_pad`, `Drop` de `XboxPad`/`Ds4Pad` |
+| Só rotas fixas; nenhum arquivo do disco é servido | `router` (tudo embutido com `include_str!`) |
 
 Limitações conhecidas:
 

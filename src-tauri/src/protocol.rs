@@ -5,7 +5,7 @@
 //! | Offset | Tam. | Campo                                                  |
 //! |--------|------|--------------------------------------------------------|
 //! | 0      | 1    | Versão do protocolo (`0x01`)                           |
-//! | 1      | 1    | Flags. Bit 0: estado vem de uma manete física          |
+//! | 1      | 1    | Flags. Bit 0: manete física. Bit 1: modo D-Input       |
 //! | 2      | 2    | Botões (u16, máscara, mesmo layout do XInput)          |
 //! | 4      | 1    | LT (0 a 255)                                           |
 //! | 5      | 1    | RT (0 a 255)                                           |
@@ -16,11 +16,20 @@
 //! | 14     | 2    | Sequência (u16, só diagnóstico; o WebSocket já ordena) |
 //!
 //! O mesmo layout está implementado em `controller/controller.js`.
+//!
+//! A v0.2.1 passou a usar dois bits que antes eram ignorados: o bit 1 das
+//! flags (modo D-Input) e o botão Home (0x0400). A versão continua `0x01`,
+//! porque um pacote antigo (com esses bits zerados) tem o mesmo significado
+//! de antes.
 
 pub const PACKET_LEN: usize = 16;
 pub const PROTOCOL_VERSION: u8 = 1;
 
 pub const FLAG_PHYSICAL_GAMEPAD: u8 = 0x01;
+/// O celular quer ser visto como controle PlayStation (DualShock 4).
+pub const FLAG_DINPUT: u8 = 0x02;
+/// Flags conhecidas. As demais são zeradas na decodificação.
+pub const FLAGS_VALID: u8 = FLAG_PHYSICAL_GAMEPAD | FLAG_DINPUT;
 
 /// Bits de botão. Os valores são os mesmos do XInput (`XINPUT_GAMEPAD_*`),
 /// então a conversão para o controle virtual é direta.
@@ -36,12 +45,14 @@ pub mod buttons {
     pub const RS: u16 = 0x0080;
     pub const LB: u16 = 0x0100;
     pub const RB: u16 = 0x0200;
+    /// Guide (Xbox) / PS (PlayStation). Abre o overlay da Steam, por exemplo.
+    pub const HOME: u16 = 0x0400;
     pub const A: u16 = 0x1000;
     pub const B: u16 = 0x2000;
     pub const X: u16 = 0x4000;
     pub const Y: u16 = 0x8000;
 
-    /// Todos os bits aceitos. Guide (0x0400) e o bit 0x0800 são descartados.
+    /// Todos os bits aceitos. O bit 0x0800 (sem uso no XInput) é descartado.
     pub const VALID: u16 = DPAD_UP
         | DPAD_DOWN
         | DPAD_LEFT
@@ -52,6 +63,7 @@ pub mod buttons {
         | RS
         | LB
         | RB
+        | HOME
         | A
         | B
         | X
@@ -102,7 +114,7 @@ impl InputPacket {
             return Err(DecodeError::Version(bytes[0]));
         }
         Ok(InputPacket {
-            flags: bytes[1],
+            flags: bytes[1] & FLAGS_VALID,
             state: PadState {
                 buttons: le_u16(bytes, 2) & buttons::VALID,
                 lt: bytes[4],
@@ -136,6 +148,10 @@ impl InputPacket {
 
     pub fn is_physical(&self) -> bool {
         self.flags & FLAG_PHYSICAL_GAMEPAD != 0
+    }
+
+    pub fn is_dinput(&self) -> bool {
+        self.flags & FLAG_DINPUT != 0
     }
 }
 
@@ -186,10 +202,32 @@ mod tests {
     }
 
     #[test]
-    fn drops_guide_and_unused_bits() {
+    fn keeps_home_and_drops_unused_button_bit() {
         let mut b = [0u8; 16];
         b[0] = 1;
         b[2..4].copy_from_slice(&0x0C00u16.to_le_bytes());
-        assert_eq!(InputPacket::decode(&b).unwrap().state.buttons, 0);
+        assert_eq!(InputPacket::decode(&b).unwrap().state.buttons, buttons::HOME);
+    }
+
+    #[test]
+    fn dinput_flag_and_unknown_flags() {
+        let mut b = [0u8; 16];
+        b[0] = 1;
+        b[1] = 0xFF;
+        let p = InputPacket::decode(&b).unwrap();
+        assert_eq!(p.flags, FLAG_PHYSICAL_GAMEPAD | FLAG_DINPUT);
+        assert!(p.is_dinput() && p.is_physical());
+
+        b[1] = 0;
+        assert!(!InputPacket::decode(&b).unwrap().is_dinput());
+    }
+
+    /// Um pacote da v0.2.0 (sem os bits novos) continua com o mesmo significado.
+    #[test]
+    fn v020_packet_still_means_the_same() {
+        let bytes = [1, 1, 0x00, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let p = InputPacket::decode(&bytes).unwrap();
+        assert_eq!(p.state.buttons, buttons::B);
+        assert!(p.is_physical() && !p.is_dinput());
     }
 }

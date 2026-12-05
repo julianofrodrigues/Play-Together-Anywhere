@@ -1,19 +1,19 @@
 # Play Together Anywhere
 
-**Versão: v0.2.0** (Etapa 2: celular como controle)
+**Versão: v0.2.1** (Etapa 2: celular como controle). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
 
 ## Propósito
 
 Play Together Anywhere é um projeto open-source para jogar junto com amigos em qualquer lugar, sem depender de contas em serviços centralizados. Cada pessoa tem uma identidade que existe só no próprio computador. Ela tem o formato `Nick#4821` e é ligada a um par de chaves criptográficas.
 
-A v0.2.0 transforma até 4 celulares em controles de Xbox para o PC. Para o jogo, cada celular aparece como um controle Xbox 360 com fio comum.
+O app transforma até 4 celulares em controles para o PC. Para o jogo, cada celular aparece como um controle com fio comum: um Xbox 360 ou, se você preferir, um DualShock 4 (PlayStation).
 
 ## ⬇️ Baixar e instalar (para quem só quer usar)
 
 Você não precisa instalar Node, Rust nem nada de programação.
 
 1. Abra a página **[Releases](../../releases/latest)** do projeto.
-2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.2.0_x64-setup.exe`**.
+2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.2.1_x64-setup.exe`**.
 3. Dê dois cliques no arquivo baixado e siga o instalador.
    - Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo**. O aviso aparece porque o app ainda não tem assinatura digital paga.
 4. Abra o **Play Together Anywhere** pelo menu Iniciar.
@@ -21,14 +21,24 @@ Você não precisa instalar Node, Rust nem nada de programação.
 
 | Arquivo | Para quem |
 | --- | --- |
-| `Play Together Anywhere_0.2.0_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
-| `Play Together Anywhere_0.2.0_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
-| `Play Together Anywhere 0.2.0 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
+| `Play Together Anywhere_0.2.1_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
+| `Play Together Anywhere_0.2.1_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
+| `Play Together Anywhere 0.2.1 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
 | `SHA256SUMS.txt` | Opcional: confere se o download não foi corrompido |
 
 Requisitos: Windows 10 ou 11, 64 bits.
 
-## Novidades da v0.2.0
+Quem já usa a v0.2.0 pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada.
+
+## Novidades da v0.2.1
+
+- **Modo PlayStation (D-Input).** No topo do controle, o botão **🎮 XInput (Xbox)** troca para **🎮 D-Input (PS)**. Os botões da tela passam a mostrar △ ○ ✕ □, e o PC passa a ver o celular como um controle DualShock 4.
+- **Botão Home** no centro do controle. Ele funciona como o botão do meio de um controle de verdade: na Steam, abre o overlay.
+- **Tema claro ou escuro no celular**, com o botão **🌙 Escuro** / **☀️ Claro** no topo.
+- **Cores iguais no PC e no celular.** O modo claro ficou com fundo creme, mais confortável para os olhos. No modo escuro do celular, os botões ganharam contorno vermelho. No modo PlayStation, os destaques ficam azuis.
+- **Correção:** a tela não pisca mais ao segurar RB ou L3, e o braço de baixo do D-Pad responde em toda a área.
+
+## Recursos da v0.2.0
 
 - **Celular como controle.** O celular abre uma página servida pelo próprio PC, na rede local. Não é preciso instalar nenhum app no celular.
 - **Pareamento por QR Code.** O botão **Conectar Controle Celular** mostra um QR Code com o endereço do PC e um código temporário da sala.
@@ -62,6 +72,43 @@ Sem o driver, o celular conecta normalmente, mas o painel **Jogadores** mostra o
 
 Na primeira vez que você tocar no controle, o celular tenta entrar em tela cheia. Se não entrar, toque em **Tela cheia** no topo.
 
+### Botões do topo do controle
+
+| Botão | O que faz |
+| --- | --- |
+| **🎮 XInput (Xbox)** / **🎮 D-Input (PS)** | Escolhe como o PC enxerga o seu celular: controle de Xbox ou de PlayStation. Veja "Xbox ou PlayStation?" abaixo. |
+| **🌙 Escuro** / **☀️ Claro** | Troca as cores do controle. |
+| **Vibração** | Liga ou desliga a vibração ao apertar os botões (só aparece se o celular vibrar). |
+| **Tela cheia** | Esconde as barras do navegador. |
+
+O celular lembra as suas escolhas para a próxima vez.
+
+### Xbox ou PlayStation?
+
+- **XInput (Xbox)** é o padrão e funciona com quase todos os jogos de PC. Use este modo se estiver em dúvida.
+- **D-Input (PS)** faz o PC ver um controle de PlayStation 4. Use quando o jogo mostra os ícones do PlayStation, quando o jogo só aceita controle DirectInput, ou quando você prefere os símbolos △ ○ ✕ □ na tela.
+
+Para trocar, toque no botão do topo. O PC desconecta o controle antigo e conecta o novo em menos de um segundo, e o celular continua no mesmo slot (P1, P2…). Alguns jogos só percebem a troca se você voltar ao menu ou reiniciar o jogo.
+
+Os botões ficam no mesmo lugar nos dois modos. No modo PlayStation, os destaques que eram verdes ficam azuis.
+
+| Xbox | PlayStation |
+| --- | --- |
+| A / B / X / Y | ✕ / ○ / □ / △ |
+| LB / RB | L1 / R1 |
+| LT / RT | L2 / R2 |
+| L3 / R3 | L3 / R3 |
+| Select / Start | Select / Start (o jogo recebe Share / Options) |
+| Home | Home (o jogo recebe o botão PS) |
+
+### Botão Home
+
+O botão redondo no centro, entre Select e Start, é o botão do meio de um controle de verdade (o botão Xbox ou o botão PS).
+
+- **Na Steam**, ele abre o overlay da Steam durante o jogo (ou o Big Picture, se a Steam estiver aberta sem jogo). No modo D-Input, a Steam só usa o botão PS se a opção **Configurações > Controle > Suporte a controle PlayStation** estiver ativada.
+- **No Windows**, o botão do Xbox também pode abrir a **Xbox Game Bar**. Se isso atrapalhar, desative a Game Bar em **Configurações > Jogos > Xbox Game Bar**.
+- **Com uma manete física** ligada ao celular, o Android pode usar o botão do meio da manete para ações do sistema. Nesse caso o botão não chega ao PC. Isso depende do celular.
+
 ### Celular sem câmera ou sem leitor de QR Code
 
 Na janela do QR Code, o PC também mostra um endereço (por exemplo `http://192.168.0.15:47800`) e um **código de 6 números**.
@@ -87,7 +134,11 @@ No painel **Jogadores**:
 
 - **Trocar a ordem:** arraste o cartão de um celular para outro slot, ou escolha o slot na lista (P1 a P4) do cartão. Se o slot de destino estiver ocupado, os dois celulares trocam de lugar, e cada celular mostra o novo número no topo da tela.
 - **Desconectar:** clique em **Desconectar**. O celular mostra "Desconectado pelo PC". Para voltar, ele precisa ler o QR Code de novo.
-- **Etiquetas:** "QR Code" ou "Código" mostra como o celular entrou; "Toque" ou "Manete física" mostra o que ele está usando; "XInput N" mostra o número do controle no Windows.
+- **Etiquetas:**
+  - "QR Code" ou "Código" mostra como o celular entrou.
+  - "Toque" ou "Manete física" mostra o que ele está usando.
+  - "XInput (Xbox)" ou "D-Input (PS4)" mostra o tipo de controle que o PC está simulando.
+  - "XInput N" mostra o número do controle no Windows (só no modo Xbox).
 
 **Prioridade para quem entrou pelo QR Code:** celulares pareados pelo QR Code ocupam os primeiros slots (P1 primeiro). Os que entraram pelo código de 6 números ocupam os últimos (P4 primeiro). Com os 4 slots cheios, um celular que lê o QR Code toma o lugar do último que entrou pelo código.
 
@@ -101,6 +152,9 @@ No painel **Jogadores**:
 | O Wi-Fi caiu por alguns segundos | O celular reconecta sozinho e volta para o mesmo slot, mesmo depois que o QR Code expirou. |
 | O jogo não reage ao controle | Instale o ViGEmBus (veja acima). Alguns jogos só detectam controles conectados antes de abrir: conecte os celulares primeiro e depois abra o jogo. |
 | "Sala cheia" | Já há 4 celulares. Desconecte um no painel **Jogadores**. |
+| O jogo não reage depois de trocar Xbox/PlayStation | Volte ao menu do jogo ou reinicie o jogo. Alguns jogos só procuram controles quando abrem. |
+| "O PC não conseguiu trocar o tipo de controle" | Verifique se o ViGEmBus está instalado e atualizado. Enquanto isso, volte para **XInput (Xbox)**. |
+| O botão Xbox abre a Xbox Game Bar | Desative a Game Bar em **Configurações > Jogos > Xbox Game Bar**, ou use o modo **D-Input (PS)**. |
 
 ---
 
@@ -113,7 +167,7 @@ src/                         Frontend do PC (Vue 3, Composition API, TypeScript)
   components/PlayerSlots     Painel de jogadores P1 a P4
 src-tauri/                   Backend (Rust, Tauri v2)
   src/protocol.rs            Protocolo binário de 16 bytes
-  src/gamepad.rs             Controle virtual: ViGEmBus (Windows) ou simulado (Linux/macOS)
+  src/gamepad.rs             Controle virtual Xbox 360 ou DualShock 4: ViGEmBus (Windows) ou simulado
   src/controllers.rs         Pareamento, slots, prioridade do QR Code
   src/server.rs              Servidor HTTP/WebSocket na rede local
   controller/                Página do controle (HTML/CSS/JS puro, embutida no executável)
@@ -123,7 +177,7 @@ src-tauri/                   Backend (Rust, Tauri v2)
 ### Servidor na rede local
 
 - Escuta em todas as interfaces (`0.0.0.0`), na primeira porta livre entre **47800 e 47809**. A porta fixa faz o endereço continuar o mesmo entre execuções.
-- Rotas: `GET /` (página do controle), `/controller.js`, `/controller.css`, `/health` e `GET /ws` (WebSocket).
+- Rotas: `GET /` (página do controle), `/controller.js`, `/controller.css`, `/tokens.css` (a mesma paleta do app do PC), `/health` e `GET /ws` (WebSocket).
 - Roda numa thread própria com um runtime Tokio de thread única (axum 0.7).
 
 ### Pareamento e segurança
@@ -133,6 +187,7 @@ src-tauri/                   Backend (Rust, Tauri v2)
 - **Chave de retomada:** quem entra recebe uma chave de 128 bits, guardada só na aba do navegador. Ela permite reconectar ao mesmo slot se a rede cair. A chave é ligada à identificação do aparelho e é revogada quando o PC desconecta o celular.
 - A página do controle tira o token da barra de endereço logo ao abrir, é servida com `Content-Security-Policy` restritiva e `Referrer-Policy: no-referrer`, e não carrega nada de fora.
 - O WebSocket recusa conexões abertas por outros sites (verificação do cabeçalho `Origin`), mensagens acima de 1 KB e conexões que ficam 5 segundos sem enviar nada. Nesse último caso o slot é liberado e o controle virtual é solto.
+- O parâmetro `mode` só aceita `xinput` ou `dinput`. Cada celular pode trocar de modo no máximo uma vez por segundo, para não fazer o PC criar e remover controles virtuais sem parar.
 - O tráfego é HTTP/WebSocket sem criptografia dentro da rede local. Use em redes de confiança (casa), não em Wi-Fi público.
 
 ### Protocolo binário (celular → PC)
@@ -142,7 +197,7 @@ Cada mensagem binária do WebSocket tem exatamente **16 bytes**, em little-endia
 | Offset | Tamanho | Campo |
 | --- | --- | --- |
 | 0 | 1 | Versão do protocolo (`0x01`) |
-| 1 | 1 | Flags. Bit 0 = estado vem de manete física |
+| 1 | 1 | Flags. Bit 0 (`0x01`) = manete física. Bit 1 (`0x02`) = modo D-Input. Os demais são ignorados |
 | 2 | 2 | Botões (`u16`, máscara de bits, ver abaixo) |
 | 4 | 1 | LT (0 a 255) |
 | 5 | 1 | RT (0 a 255) |
@@ -152,15 +207,17 @@ Cada mensagem binária do WebSocket tem exatamente **16 bytes**, em little-endia
 | 12 | 2 | RY (`i16`, positivo = para cima) |
 | 14 | 2 | Sequência (`u16`, só diagnóstico) |
 
-Bits de botão (os mesmos valores do XInput): `0x0001` cima, `0x0002` baixo, `0x0004` esquerda, `0x0008` direita, `0x0010` Start, `0x0020` Select, `0x0040` L3, `0x0080` R3, `0x0100` LB, `0x0200` RB, `0x1000` A, `0x2000` B, `0x4000` X, `0x8000` Y. Os bits `0x0400` (Guide) e `0x0800` são descartados.
+Bits de botão (os mesmos valores do XInput): `0x0001` cima, `0x0002` baixo, `0x0004` esquerda, `0x0008` direita, `0x0010` Start, `0x0020` Select, `0x0040` L3, `0x0080` R3, `0x0100` LB, `0x0200` RB, `0x0400` Home (Guide/PS), `0x1000` A, `0x2000` B, `0x4000` X, `0x8000` Y. O bit `0x0800` é descartado. A v0.2.1 passou a usar o bit Home e o bit D-Input, que antes eram ignorados, e manteve a versão `0x01`, porque um pacote da v0.2.0 tem o mesmo significado de antes.
+
+No modo D-Input, o PC converte o estado para o DualShock 4: A→✕, B→○, X→□, Y→△, LB/RB→L1/R1, LT/RT→L2/R2 (analógico e digital), Select→Share, Start→Options, Home→PS, D-Pad→chapéu de 8 direções, eixos `i16`→`0..255` com o Y invertido.
 
 O celular envia um pacote quando o estado muda (no máximo um por quadro de tela) e um pacote de "estou vivo" a cada segundo. Pacotes com tamanho ou versão errados são descartados; mais de 50 pacotes inválidos derrubam a conexão.
 
-Mensagens do PC para o celular são JSON em texto: `welcome` (slot e chave de retomada), `slot` (slot mudou), `kicked` (desconectado) e `error` (credencial inválida ou sala cheia).
+Mensagens do PC para o celular são JSON em texto: `welcome` (slot e chave de retomada), `slot` (slot mudou), `mode` (resultado de uma troca XInput/D-Input), `kicked` (desconectado) e `error` (credencial inválida ou sala cheia).
 
 ### Controles virtuais
 
-- **Windows:** cada slot ocupado ganha um controle Xbox 360 virtual no ViGEmBus. Ele é criado quando o celular entra e removido quando sai; antes de remover, todos os botões são soltos.
+- **Windows:** cada slot ocupado ganha um controle virtual no ViGEmBus: Xbox 360 no modo XInput, DualShock 4 no modo D-Input. Ele é criado quando o celular entra e removido quando sai. Ao trocar de modo, o controle do slot é substituído pelo do outro tipo. Antes de remover qualquer controle, todos os botões são soltos.
 - **Linux/macOS:** backend simulado, só para desenvolvimento. Ele guarda o último estado recebido e não cria dispositivo real. O painel mostra o aviso "Modo de desenvolvimento".
 - O Windows numera os controles virtuais (XInput 1 a 4) pela ordem em que foram criados. Essa numeração pode não ser igual a P1–P4 se você tiver outros controles ligados ou se trocar slots. O cartão de cada jogador mostra o número XInput real.
 
@@ -202,7 +259,7 @@ npm run tauri build
 powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 ```
 
-O primeiro comando gera os instaladores em `src-tauri/target/release/bundle/`. O segundo copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag `v0.2.0` e anexe os arquivos dessa pasta. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
+O primeiro comando gera os instaladores em `src-tauri/target/release/bundle/`. O segundo copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag `v0.2.1` e anexe os arquivos dessa pasta. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
 
 ### Testes do backend
 
@@ -211,11 +268,37 @@ cd src-tauri
 cargo test
 ```
 
-Os testes cobrem o protocolo de 16 bytes, o pareamento (token, código, retomada, prioridade do QR Code, sala cheia), a troca de slots e um teste ponta a ponta com WebSocket real contra o servidor, usando o backend simulado.
+São 43 testes. Eles cobrem:
+
+- o protocolo de 16 bytes, incluindo a compatibilidade com pacotes da v0.2.0;
+- a conversão para o DualShock 4;
+- o pareamento (token, código, retomada, prioridade do QR Code, sala cheia);
+- a troca de slots e de modo, com o limite de frequência;
+- testes de segurança do servidor: origem, credenciais, parâmetros inválidos, mensagens grandes ou inválidas, rotas desconhecidas;
+- testes ponta a ponta com WebSocket real, usando o backend simulado.
+
+### Testes da página do celular
+
+```bash
+npm run test:controller
+```
+
+São 25 testes que abrem a página do controle num Chrome/Edge headless, emulando um celular em paisagem com toque, e disparam toques reais. Eles cobrem:
+
+- a ausência de flicker (dedo tremendo na borda de cada botão);
+- multitoque e D-Pad;
+- rótulos e ícones PlayStation;
+- cores iguais às do PC e sem verde no modo PlayStation;
+- pacotes enviados e manete física;
+- segurança: valores adulterados, CSP e token removido da URL.
+
+Precisam do Node 22+ e de Chrome, Edge ou Chromium instalado (ou da variável `CHROME_PATH`).
+
+A lista completa está em [doc/testes.md](doc/testes.md).
 
 ### Editar a página do controle
 
-A página do celular fica em `src-tauri/controller/` e é HTML, CSS e JavaScript puro, sem etapa de build. Ela é embutida no executável com `include_str!`, então qualquer mudança exige recompilar o Rust (o `npm run tauri dev` faz isso sozinho).
+A página do celular fica em `src-tauri/controller/` e é HTML, CSS e JavaScript puro, sem etapa de build. As cores vêm de `src/styles/tokens.css`, o mesmo arquivo do app do PC, servido em `/tokens.css`. Tudo isso é embutido no executável com `include_str!`, então qualquer mudança exige recompilar o Rust (o `npm run tauri dev` faz isso sozinho).
 
 ## Documentação técnica
 

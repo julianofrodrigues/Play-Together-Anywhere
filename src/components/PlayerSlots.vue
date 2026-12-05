@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import type { ControllersSnapshot } from "../types";
+import type { ControllerDevice, ControllersSnapshot } from "../types";
 
 defineProps<{ snapshot: ControllersSnapshot | null; error: string | null }>();
 const emit = defineEmits<{ move: [id: string, slot: number]; disconnect: [id: string] }>();
@@ -18,6 +18,12 @@ function onDrop(slot: number): void {
   if (dragging.value) emit("move", dragging.value, slot);
   dragging.value = null;
   dropTarget.value = null;
+}
+
+function modeTitle(mode: ControllerDevice["mode"]): string {
+  return mode === "dinput"
+    ? "O sistema vê este celular como um controle DualShock 4 (PlayStation)."
+    : "O sistema vê este celular como um controle Xbox 360.";
 }
 
 function onSelect(id: string, e: Event): void {
@@ -64,6 +70,9 @@ function onSelect(id: string, e: Event): void {
                 {{ s.device.method === "qr" ? "QR Code" : "Código" }}
               </span>
               <span class="badge">{{ s.device.source === "gamepad" ? "🎮 Manete física" : "👆 Toque" }}</span>
+              <span class="badge" :title="modeTitle(s.device.mode)">
+                {{ s.device.mode === "dinput" ? "D-Input (PS4)" : "XInput (Xbox)" }}
+              </span>
               <span v-if="s.device.xinputIndex !== null" class="badge">XInput {{ s.device.xinputIndex + 1 }}</span>
             </p>
             <p v-if="s.device.padError" class="slot__error">{{ s.device.padError }}</p>

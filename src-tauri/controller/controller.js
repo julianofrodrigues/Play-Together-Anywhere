@@ -16,6 +16,7 @@
     RS: 0x0080,
     LB: 0x0100,
     RB: 0x0200,
+    HOME: 0x0400,
     A: 0x1000,
     B: 0x2000,
     X: 0x4000,
@@ -23,6 +24,7 @@
   };
   const PROTOCOL_VERSION = 1;
   const FLAG_PHYSICAL = 0x01;
+  const FLAG_DINPUT = 0x02;
   const HEARTBEAT_MS = 1000;
   const STICK_DEADZONE = 0.08;
   const MAX_RETRY_MS = 8000;
@@ -43,7 +45,13 @@
     [13, BTN.DPAD_DOWN],
     [14, BTN.DPAD_LEFT],
     [15, BTN.DPAD_RIGHT],
+    [16, BTN.HOME],
   ];
+
+  // Mesmos ids de tema do app do PC (src/composables/useTheme.ts).
+  const THEMES = ["dark-redmagic", "light-xbox360"];
+  // "xinput" = Xbox 360; "dinput" = DualShock 4 (PlayStation).
+  const MODES = ["xinput", "dinput"];
 
   const $ = (id) => document.getElementById(id);
 
@@ -108,7 +116,6 @@
 
   // ---------------------------------------------------------------- estado
   const state = { buttons: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0 };
-  let flags = 0;
   let seq = 0;
   let dirty = true;
   let lastSent = 0;
@@ -127,6 +134,7 @@
   function encode() {
     const buf = new ArrayBuffer(16);
     const v = new DataView(buf);
+    const flags = (physicalIndex !== null ? FLAG_PHYSICAL : 0) | (mode === "dinput" ? FLAG_DINPUT : 0);
     v.setUint8(0, PROTOCOL_VERSION);
     v.setUint8(1, flags);
     v.setUint16(2, state.buttons, true);
@@ -177,6 +185,48 @@
     $("slot").textContent = n ? `P${n}` : "P?";
     $("slot").classList.toggle("slot--offline", !n);
   }
+
+  // ---------------------------------------------------------------- tema
+  const pick = (value, allowed) => (allowed.includes(value) ? value : allowed[0]);
+  let theme = pick(local.get("pta.theme"), THEMES);
+  const themeBtn = $("btn-theme");
+
+  function applyTheme() {
+    document.documentElement.dataset.theme = theme;
+    themeBtn.textContent = theme === "dark-redmagic" ? "🌙 Escuro" : "☀️ Claro";
+    // Barra do navegador com a mesma cor do fundo.
+    const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (bg && meta) meta.setAttribute("content", bg);
+  }
+
+  themeBtn.addEventListener("click", () => {
+    theme = theme === "dark-redmagic" ? "light-xbox360" : "dark-redmagic";
+    local.set("pta.theme", theme);
+    applyTheme();
+  });
+  applyTheme();
+
+  // ---------------------------------------------------------------- modo XInput / D-Input
+  let mode = pick(local.get("pta.mode"), MODES);
+  const layoutBtn = $("btn-layout");
+
+  // Os textos de cada layout estão no HTML (.for-xbox / .for-ps); o CSS
+  // mostra os do layout ativo.
+  function applyMode() {
+    document.documentElement.dataset.layout = mode === "dinput" ? "playstation" : "xbox";
+    layoutBtn.textContent = mode === "dinput" ? "🎮 D-Input (PS)" : "🎮 XInput (Xbox)";
+  }
+
+  layoutBtn.addEventListener("click", () => {
+    mode = mode === "dinput" ? "xinput" : "dinput";
+    local.set("pta.mode", mode);
+    applyMode();
+    // O próximo pacote leva o novo modo; o PC troca o controle virtual.
+    dirty = true;
+    vibrate([20, 40, 20]);
+  });
+  applyMode();
 
   // ---------------------------------------------------------------- vibração
   const canVibrate = typeof navigator.vibrate === "function";
@@ -242,7 +292,8 @@
 
   function connect() {
     clearTimeout(retryTimer);
-    const q = new URLSearchParams({ cid: clientId, name: myName() });
+    // O modo vai na URL para o PC já criar o controle certo (sem um Xbox "fantasma").
+    const q = new URLSearchParams({ cid: clientId, name: myName(), mode });
     let used;
     if (resume) {
       q.set("resume", resume);
@@ -290,6 +341,9 @@
         case "slot":
           setSlot(msg.slot);
           vibrate([20, 40, 20]);
+          break;
+        case "mode":
+          setWarning(msg.padError ? `O PC não conseguiu trocar o tipo de controle: ${msg.padError}` : null);
           break;
         case "kicked":
           terminal = true;
@@ -421,6 +475,22 @@
     p.el.firstElementChild.style.transform = "";
   }
 
+  const dpadParts = [
+    [touch.querySelector(".dpad__up"), BTN.DPAD_UP],
+    [touch.querySelector(".dpad__down"), BTN.DPAD_DOWN],
+    [touch.querySelector(".dpad__left"), BTN.DPAD_LEFT],
+    [touch.querySelector(".dpad__right"), BTN.DPAD_RIGHT],
+  ];
+
+  /**
+   * Só mexe no DOM quando o estado muda. `classList.add/remove/toggle` regravam
+   * o atributo `class` mesmo sem mudança, e isso acontecia a cada movimento do
+   * dedo, forçando o navegador a recalcular o estilo sem necessidade.
+   */
+  function setDown(el, on) {
+    if (el.classList.contains("is-down") !== on) el.classList.toggle("is-down", on);
+  }
+
   function applyTouch() {
     if (physicalIndex !== null) return;
     let buttons = 0;
@@ -437,15 +507,11 @@
       else down.add(p.el);
     }
 
-    for (const el of touch.querySelectorAll(".is-down")) if (!down.has(el)) el.classList.remove("is-down");
-    for (const el of down) el.classList.add("is-down");
-    const dirs = [
-      [".dpad__up", BTN.DPAD_UP],
-      [".dpad__down", BTN.DPAD_DOWN],
-      [".dpad__left", BTN.DPAD_LEFT],
-      [".dpad__right", BTN.DPAD_RIGHT],
-    ];
-    for (const [sel, bit] of dirs) touch.querySelector(sel).classList.toggle("is-down", (buttons & bit) !== 0);
+    for (const el of touch.querySelectorAll(".is-down")) {
+      if (!down.has(el) && !el.parentElement.hasAttribute("data-dpad")) setDown(el, false);
+    }
+    for (const el of down) setDown(el, true);
+    for (const [el, bit] of dpadParts) setDown(el, (buttons & bit) !== 0);
 
     // Resposta tátil a cada botão novo pressionado.
     const pressedNow = (buttons & ~touchButtons) !== 0 || (lt && !state.lt) || (rt && !state.rt);
@@ -496,9 +562,17 @@
     if (p.kind === "stick") {
       updateStick(p, e);
     } else {
-      // Arrastar o dedo entre botões troca o botão pressionado (bom para jogos de luta).
       const el = controlAt(e.clientX, e.clientY);
-      if (!el || !el.dataset.stick) assign(p, el, e);
+      if (el && el !== p.el && !el.dataset.stick) {
+        // Arrastar o dedo para outro botão troca o botão pressionado (bom para jogos de luta).
+        assign(p, el, e);
+      } else if (el && el === p.el && el.hasAttribute("data-dpad")) {
+        p.mask = dpadMask(el, e);
+      }
+      // Dedo fora de qualquer controle (vão entre botões, canto arredondado,
+      // borda): o botão continua pressionado até o dedo sair da tela ou entrar
+      // em outro botão. Soltar aqui fazia o botão piscar com o dedo parado
+      // perto da borda.
     }
     applyTouch();
   });
@@ -518,7 +592,7 @@
     for (const p of pointers.values()) if (p.kind === "stick") resetStick(p);
     pointers.clear();
     touchButtons = 0;
-    for (const el of touch.querySelectorAll(".is-down")) el.classList.remove("is-down");
+    for (const el of touch.querySelectorAll(".is-down")) setDown(el, false);
   }
 
   document.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -553,7 +627,6 @@
     const note = gp.mapping === "standard" ? "" : " (mapeamento não padrão: alguns botões podem ficar trocados)";
     $("physical-name").textContent = gp.id + note;
     $("mode").textContent = "Manete física";
-    flags = FLAG_PHYSICAL;
     dirty = true;
     vibrate([30, 60, 30]);
   }
@@ -564,7 +637,6 @@
     $("gamepad-hint").hidden = false;
     $("physical").hidden = true;
     $("mode").textContent = "Toque";
-    flags = 0;
     setState(neutral());
     dirty = true;
     vibrate(30);

@@ -11,6 +11,12 @@
 //! Prioridade do QR Code: controles pareados via QR ocupam o menor slot livre
 //! (P1 primeiro); via código, o maior (P4 primeiro). Com a sala cheia, um
 //! celular pareado via QR substitui o último celular que entrou via código.
+//!
+//! Modo do controle (v0.2.1): cada celular escolhe XInput (Xbox 360) ou
+//! D-Input (DualShock 4). O modo inicial vem na URL do WebSocket e as trocas
+//! vêm no bit `FLAG_DINPUT` de cada pacote. Trocar o modo recria o controle
+//! virtual do slot, no máximo uma vez a cada `MODE_SWITCH_COOLDOWN`, para um
+//! celular não conseguir inundar o sistema com controles plugados e removidos.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,11 +27,12 @@ use serde::Serialize;
 use tauri::State;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::gamepad::{BackendKind, PadBackend, VirtualPad};
+use crate::gamepad::{BackendKind, PadBackend, PadKind, VirtualPad};
 use crate::protocol::{InputPacket, PadState};
 
 pub const MAX_SLOTS: usize = 4;
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
+pub const MODE_SWITCH_COOLDOWN: Duration = Duration::from_secs(1);
 const MAX_PIN_FAILURES: u32 = 5;
 const NAME_MAX: usize = 24;
 const CLIENT_ID_MAX: usize = 64;
@@ -51,6 +58,9 @@ pub enum ServerMsg {
     #[serde(rename_all = "camelCase")]
     Welcome { slot: u8, resume: String, pad_error: Option<String> },
     Slot { slot: u8 },
+    /// Resultado de uma troca de modo (XInput/D-Input).
+    #[serde(rename_all = "camelCase")]
+    Mode { mode: PadKind, pad_error: Option<String> },
     Kicked { reason: String },
     Error { code: String, message: String },
 }
@@ -65,6 +75,7 @@ pub struct JoinRequest {
     pub credential: Credential,
     pub client_id: String,
     pub name: String,
+    pub mode: PadKind,
 }
 
 #[derive(Debug)]
@@ -119,6 +130,9 @@ struct Device {
     method: PairMethod,
     slot: usize,
     source: InputSource,
+    /// Modo pedido pelo celular.
+    mode: PadKind,
+    last_mode_switch: Option<Instant>,
     connected_at_ms: u64,
     /// Ordem de chegada, para escolher quem é substituído.
     joined_seq: u64,
@@ -129,6 +143,8 @@ struct Device {
 struct Slot {
     conn: Option<u64>,
     pad: Option<Box<dyn VirtualPad>>,
+    /// Tipo do controle virtual atual (ou da última tentativa, se falhou).
+    pad_kind: Option<PadKind>,
     pad_error: Option<String>,
     xinput_index: Option<u32>,
 }
@@ -166,6 +182,7 @@ pub struct DeviceView {
     pub name: String,
     pub method: PairMethod,
     pub source: InputSource,
+    pub mode: PadKind,
     pub connected_at: u64,
     pub virtual_pad: bool,
     pub pad_error: Option<String>,
@@ -279,6 +296,7 @@ impl Hub {
                     name: d.name.clone(),
                     method: d.method,
                     source: d.source,
+                    mode: d.mode,
                     connected_at: d.connected_at_ms,
                     virtual_pad: s.pad.is_some(),
                     pad_error: s.pad_error.clone(),
@@ -333,11 +351,17 @@ impl Hub {
 
     // ----- slots e virtual pads -----
 
-    fn ensure_pad(&self, slot: &mut Slot) {
-        if slot.pad.is_some() {
+    /// Garante que o slot tem um controle virtual do tipo `kind`. Um controle
+    /// de outro tipo é solto (estado neutro) e desconectado antes.
+    fn ensure_pad(&self, slot: &mut Slot, kind: PadKind) {
+        if slot.pad.is_some() && slot.pad_kind == Some(kind) {
             return;
         }
-        match self.backend.create() {
+        if let Some(mut old) = slot.pad.take() {
+            let _ = old.update(&PadState::default());
+        }
+        slot.pad_kind = Some(kind);
+        match self.backend.create(kind) {
             Ok(mut pad) => {
                 slot.xinput_index = pad.xinput_index();
                 slot.pad = Some(pad);
@@ -353,6 +377,7 @@ impl Hub {
     fn release_slot(slot: &mut Slot) {
         slot.conn = None;
         slot.pad = None; // drop desconecta o controle virtual
+        slot.pad_kind = None;
         slot.pad_error = None;
         slot.xinput_index = None;
     }
@@ -454,13 +479,15 @@ impl Hub {
                     method,
                     slot,
                     source: InputSource::Touch,
+                    mode: req.mode,
+                    last_mode_switch: None,
                     connected_at_ms: now_ms(),
                     joined_seq: conn,
                     tx,
                 },
             );
             st.slots[slot].conn = Some(conn);
-            self.ensure_pad(&mut st.slots[slot]);
+            self.ensure_pad(&mut st.slots[slot], req.mode);
 
             Ok(Joined {
                 conn_id: conn,
@@ -489,20 +516,38 @@ impl Hub {
             return false;
         };
         let source = if packet.is_physical() { InputSource::Gamepad } else { InputSource::Touch };
-        let source_changed = {
+        let wanted = if packet.is_dinput() { PadKind::Dinput } else { PadKind::Xinput };
+        let changed = {
             let mut st = self.lock();
             let Some(dev) = st.devices.get_mut(&conn) else {
                 return true;
             };
-            let changed = dev.source != source;
+            let mut changed = dev.source != source;
             dev.source = source;
             let slot = dev.slot;
+
+            // Troca de modo, com limite de frequência. Dentro do intervalo,
+            // o pedido fica pendente: o próximo pacote depois dele aplica.
+            let now = Instant::now();
+            let may_switch = dev.last_mode_switch.map_or(true, |t| now.duration_since(t) >= MODE_SWITCH_COOLDOWN);
+            if dev.mode != wanted && may_switch {
+                dev.mode = wanted;
+                dev.last_mode_switch = Some(now);
+                let tx = dev.tx.clone();
+                self.ensure_pad(&mut st.slots[slot], wanted);
+                let pad_error = st.slots[slot].pad_error.clone();
+                let _ = tx.send(ServerMsg::Mode { mode: wanted, pad_error });
+                changed = true;
+            }
+
+            // Os botões têm o mesmo significado nos dois modos, então o
+            // controle atual recebe o estado mesmo com uma troca pendente.
             if let Some(pad) = st.slots[slot].pad.as_mut() {
                 let _ = pad.update(&packet.state);
             }
             changed
         };
-        if source_changed {
+        if changed {
             self.notify(self.snapshot());
         }
         true
@@ -548,7 +593,9 @@ impl Hub {
                 if let Some(pad) = st.slots[slot].pad.as_mut() {
                     let _ = pad.update(&PadState::default());
                 }
-                self.ensure_pad(&mut st.slots[slot]);
+                // Cada aparelho leva o seu modo: o slot troca de tipo se precisar.
+                let mode = st.devices.get(&c).map_or(PadKind::Xinput, |d| d.mode);
+                self.ensure_pad(&mut st.slots[slot], mode);
                 if let Some(d) = st.devices.get_mut(&c) {
                     d.slot = slot;
                     let _ = d.tx.send(ServerMsg::Slot { slot: slot as u8 + 1 });
@@ -585,7 +632,7 @@ pub fn controller_move(hub: State<'_, Arc<Hub>>, id: String, slot: u8) -> Result
 mod tests {
     use super::*;
     use crate::gamepad::MockBackend;
-    use crate::protocol::{buttons, FLAG_PHYSICAL_GAMEPAD};
+    use crate::protocol::{buttons, FLAG_DINPUT, FLAG_PHYSICAL_GAMEPAD};
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
     fn hub() -> (Hub, Arc<MockBackend>) {
@@ -593,10 +640,23 @@ mod tests {
         (Hub::new(backend.clone()), backend)
     }
 
-    fn join(hub: &Hub, cred: Credential, id: &str) -> (Result<Joined, JoinError>, UnboundedReceiver<ServerMsg>) {
+    fn join_mode(
+        hub: &Hub,
+        cred: Credential,
+        id: &str,
+        mode: PadKind,
+    ) -> (Result<Joined, JoinError>, UnboundedReceiver<ServerMsg>) {
         let (tx, rx) = unbounded_channel();
-        let r = hub.join(JoinRequest { credential: cred, client_id: id.into(), name: id.into() }, tx);
+        let r = hub.join(JoinRequest { credential: cred, client_id: id.into(), name: id.into(), mode }, tx);
         (r, rx)
+    }
+
+    fn join(hub: &Hub, cred: Credential, id: &str) -> (Result<Joined, JoinError>, UnboundedReceiver<ServerMsg>) {
+        join_mode(hub, cred, id, PadKind::Xinput)
+    }
+
+    fn packet(flags: u8, buttons: u16) -> [u8; 16] {
+        InputPacket { flags, state: PadState { buttons, ..Default::default() }, seq: 0 }.encode()
     }
 
     fn pin(hub: &Hub) -> String {
@@ -694,12 +754,91 @@ mod tests {
         assert!(hub.apply_input(j.conn_id, &packet.encode()));
         assert!(!hub.apply_input(j.conn_id, &[0u8; 3]));
 
-        let states = backend.last_states.lock().unwrap();
-        assert_eq!(*states[0].lock().unwrap(), packet.state);
-        drop(states);
+        assert_eq!(backend.handles()[0].state(), packet.state);
         let dev = hub.snapshot().slots[0].device.clone().unwrap();
         assert_eq!(dev.source, InputSource::Gamepad);
+        assert_eq!(dev.mode, PadKind::Xinput);
         assert!(dev.virtual_pad);
+    }
+
+    #[test]
+    fn home_button_reaches_virtual_pad() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        let j = join(&hub, Credential::Token(token), "a").0.unwrap();
+        hub.apply_input(j.conn_id, &packet(0, buttons::HOME));
+        assert_eq!(backend.handles()[0].state().buttons, buttons::HOME);
+    }
+
+    #[test]
+    fn join_in_dinput_creates_ds4_directly() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        join_mode(&hub, Credential::Token(token), "a", PadKind::Dinput).0.unwrap();
+        // Nenhum Xbox 360 "fantasma" é criado antes do DS4.
+        let pads = backend.handles();
+        assert_eq!(pads.len(), 1);
+        assert_eq!(pads[0].kind, PadKind::Dinput);
+        assert_eq!(hub.snapshot().slots[0].device.as_ref().unwrap().mode, PadKind::Dinput);
+    }
+
+    #[test]
+    fn mode_flag_recreates_pad_and_tells_phone() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        let (j, mut rx) = join(&hub, Credential::Token(token), "a");
+        let j = j.unwrap();
+
+        hub.apply_input(j.conn_id, &packet(FLAG_DINPUT, buttons::A));
+        let plugged = backend.plugged();
+        assert_eq!(plugged.len(), 1, "o Xbox 360 anterior foi desconectado");
+        assert_eq!(plugged[0].kind, PadKind::Dinput);
+        assert_eq!(plugged[0].state().buttons, buttons::A);
+        // O controle antigo foi solto antes de sair.
+        assert_eq!(backend.handles()[0].state(), PadState::default());
+        assert_eq!(rx.try_recv().unwrap(), ServerMsg::Mode { mode: PadKind::Dinput, pad_error: None });
+        assert_eq!(hub.snapshot().slots[0].device.as_ref().unwrap().mode, PadKind::Dinput);
+    }
+
+    /// Segurança: um celular alternando o modo a cada pacote não pode criar
+    /// e remover controles virtuais sem parar.
+    #[test]
+    fn mode_switch_is_rate_limited() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        let j = join(&hub, Credential::Token(token), "a").0.unwrap();
+        for i in 0..100 {
+            let flags = if i % 2 == 0 { FLAG_DINPUT } else { 0 };
+            hub.apply_input(j.conn_id, &packet(flags, 0));
+        }
+        // 1 criado no join + 1 troca permitida dentro do intervalo.
+        assert_eq!(backend.handles().len(), 2);
+        assert_eq!(backend.plugged().len(), 1);
+    }
+
+    #[test]
+    fn move_keeps_each_device_mode() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        join_mode(&hub, Credential::Token(token.clone()), "x", PadKind::Xinput).0.unwrap();
+        join_mode(&hub, Credential::Token(token), "d", PadKind::Dinput).0.unwrap();
+        hub.move_to("x", 2).unwrap();
+        let snap = hub.snapshot();
+        assert_eq!(snap.slots[0].device.as_ref().unwrap().mode, PadKind::Dinput);
+        assert_eq!(snap.slots[1].device.as_ref().unwrap().mode, PadKind::Xinput);
+        let mut kinds: Vec<_> = backend.plugged().iter().map(|p| p.kind).collect();
+        kinds.sort_by_key(|k| *k == PadKind::Dinput);
+        assert_eq!(kinds, [PadKind::Xinput, PadKind::Dinput]);
+    }
+
+    #[test]
+    fn leaving_unplugs_the_virtual_pad() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        let j = join(&hub, Credential::Token(token), "a").0.unwrap();
+        assert_eq!(backend.plugged().len(), 1);
+        hub.leave(j.conn_id);
+        assert!(backend.plugged().is_empty());
     }
 
     #[test]

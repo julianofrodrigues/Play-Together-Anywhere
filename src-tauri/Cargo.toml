@@ -1,6 +1,6 @@
 [package]
 name = "play-together-anywhere"
-version = "0.2.0"
+version = "0.2.1"
 description = "Play Together Anywhere"
 edition = "2021"
 rust-version = "1.77"
@@ -32,7 +32,8 @@ local-ip-address = "0.6"
 
 # Gamepad virtual (ViGEmBus) só existe no Windows.
 [target.'cfg(windows)'.dependencies]
-vigem-client = "0.1"
+# "unstable_ds4" libera o envio de estado ao DualShock 4 virtual (modo D-Input).
+vigem-client = { version = "0.1", features = ["unstable_ds4"] }
 
 [dev-dependencies]
 # Cliente WebSocket para o teste ponta a ponta do servidor (mesma versão usada pelo axum 0.7).

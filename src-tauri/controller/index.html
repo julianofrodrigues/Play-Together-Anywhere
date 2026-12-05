@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark-redmagic" data-layout="xbox">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -10,6 +10,8 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>Controle · Play Together Anywhere</title>
+    <!-- Mesma paleta do app do PC (src/styles/tokens.css) -->
+    <link rel="stylesheet" href="/tokens.css" />
     <link rel="stylesheet" href="/controller.css" />
   </head>
   <body>
@@ -55,6 +57,8 @@
         <span id="slot" class="slot">P?</span>
         <span id="mode" class="muted">Toque</span>
         <span class="spacer"></span>
+        <button id="btn-layout" class="chip" type="button" aria-label="Trocar tipo de controle">XInput</button>
+        <button id="btn-theme" class="chip" type="button" aria-label="Trocar tema">Escuro</button>
         <button id="btn-vibrate" class="chip" type="button" aria-pressed="true">Vibração</button>
         <button id="btn-fullscreen" class="chip" type="button">Tela cheia</button>
       </header>
@@ -70,14 +74,18 @@
         </div>
       </section>
 
+      <!--
+        Textos que mudam com o layout: .for-xbox e .for-ps, alternados pelo CSS
+        conforme <html data-layout>. Select, Start e Home são iguais nos dois.
+      -->
       <section id="touch" class="touch">
         <div class="shoulders shoulders--left">
-          <div class="btn trigger" data-trigger="lt">LT</div>
-          <div class="btn bumper" data-btn="LB">LB</div>
+          <div class="btn trigger" data-trigger="lt"><span class="for-xbox">LT</span><span class="for-ps">L2</span></div>
+          <div class="btn bumper" data-btn="LB"><span class="for-xbox">LB</span><span class="for-ps">L1</span></div>
         </div>
         <div class="shoulders shoulders--right">
-          <div class="btn bumper" data-btn="RB">RB</div>
-          <div class="btn trigger" data-trigger="rt">RT</div>
+          <div class="btn bumper" data-btn="RB"><span class="for-xbox">RB</span><span class="for-ps">R1</span></div>
+          <div class="btn trigger" data-trigger="rt"><span class="for-xbox">RT</span><span class="for-ps">R2</span></div>
         </div>
 
         <div class="zone zone--lstick">
@@ -94,15 +102,29 @@
 
         <div class="zone zone--center">
           <div class="btn small" data-btn="SELECT">⧉ Select</div>
+          <div class="btn home" data-btn="HOME">Home</div>
           <div class="btn small" data-btn="START">☰ Start</div>
         </div>
 
+        <!-- Símbolos PS em SVG (viewBox 24x24, centro 12,12); veja .glyph-ps no CSS. -->
         <div class="zone zone--face">
           <div class="face">
-            <div class="btn face__y" data-btn="Y">Y</div>
-            <div class="btn face__x" data-btn="X">X</div>
-            <div class="btn face__b" data-btn="B">B</div>
-            <div class="btn face__a" data-btn="A">A</div>
+            <div class="btn face__y" data-btn="Y" aria-label="Y / Triângulo">
+              <span class="for-xbox">Y</span>
+              <svg class="for-ps glyph-ps" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.6 19 17.6H5Z" /></svg>
+            </div>
+            <div class="btn face__x" data-btn="X" aria-label="X / Quadrado">
+              <span class="for-xbox">X</span>
+              <svg class="for-ps glyph-ps" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.4" y="6.4" width="11.2" height="11.2" /></svg>
+            </div>
+            <div class="btn face__b" data-btn="B" aria-label="B / Círculo">
+              <span class="for-xbox">B</span>
+              <svg class="for-ps glyph-ps" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.3" /></svg>
+            </div>
+            <div class="btn face__a" data-btn="A" aria-label="A / Xis">
+              <span class="for-xbox">A</span>
+              <svg class="for-ps glyph-ps" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18" /></svg>
+            </div>
           </div>
         </div>
 

@@ -1,6 +1,6 @@
 # Arquitetura
 
-Versão documentada: v0.2.0.
+Versão documentada: v0.2.1.
 
 ## Visão geral
 
@@ -30,7 +30,7 @@ src/                           Frontend do PC (Vue 3, Composition API, TypeScrip
   main.ts                      Entrada; aplica o tema e monta o app
   App.vue                      Escolhe a tela conforme o estado da identidade
   types.ts                     Tipos que espelham as structs do Rust
-  styles/tokens.css            Design tokens dos temas
+  styles/tokens.css            Design tokens dos temas (também servido ao celular)
   styles/base.css              Painel, botão e estilos comuns
   composables/
     useTheme.ts                Tema atual, troca e persistência
@@ -55,7 +55,7 @@ src-tauri/
   src/lib.rs                   Monta o app, registra estado, comandos e o evento
   src/identity.rs              Identidade e acesso ao cofre
   src/protocol.rs              Pacote binário de 16 bytes
-  src/gamepad.rs               Controle virtual: ViGEmBus (Windows) ou simulado
+  src/gamepad.rs               Controle virtual Xbox 360 / DualShock 4: ViGEmBus (Windows) ou simulado
   src/controllers.rs           Hub: pareamento, slots, retomada, repasse de entrada
   src/server.rs                Servidor HTTP/WebSocket da rede local
 ```
@@ -97,7 +97,7 @@ O `Hub` recebe o backend de controle virtual (`gamepad::default_backend()`): ViG
 | `controller_disconnect` | `id: string` | `boolean` (achou e desconectou) |
 | `controller_move` | `id: string`, `slot: 1..4` | nada, ou erro em texto |
 
-Evento `controllers-changed`: payload é um `ControllersSnapshot` completo (`slots`, `pairing`, `backend`). É emitido após cada mudança, com o estado do `Hub` já liberado. Um pacote de entrada só dispara o evento quando a origem muda entre toque e manete.
+Evento `controllers-changed`: payload é um `ControllersSnapshot` completo (`slots`, `pairing`, `backend`). É emitido após cada mudança, com o estado do `Hub` já liberado. Um pacote de entrada só dispara o evento quando a origem muda entre toque e manete, ou quando o modo muda entre XInput e D-Input.
 
 Os tipos TypeScript estão em `src/types.ts` e espelham as structs Rust (campos em camelCase). Ao mudar uma struct, atualize o tipo correspondente.
 
@@ -105,8 +105,9 @@ Os tipos TypeScript estão em `src/types.ts` e espelham as structs Rust (campos 
 
 - Escuta em `0.0.0.0` na primeira porta livre de 47800 a 47809. Se todas estiverem ocupadas, usa uma porta escolhida pelo sistema.
 - Roda numa thread própria (`lan-server`) com runtime Tokio de thread única.
-- Rotas: `GET /` (página), `/controller.js`, `/controller.css`, `/health` e `GET /ws` (WebSocket).
+- Rotas: `GET /` (página), `/controller.js`, `/controller.css`, `/tokens.css`, `/health` e `GET /ws` (WebSocket). Qualquer outro caminho dá 404.
 - A página do controle é embutida no executável com `include_str!`. Mudar `controller/` exige recompilar.
+- `/tokens.css` é o próprio `src/styles/tokens.css` do frontend do PC (`include_str!("../../src/styles/tokens.css")`). Mudar as cores do PC muda as do celular na próxima compilação.
 - `server_status` abre uma conexão real com `127.0.0.1:<porta>` para confirmar que o servidor está de pé. O endereço mostrado usa o primeiro IP privado da máquina.
 - Se nenhuma porta puder ser aberta, o status mostra "Offline" com a mensagem de erro.
 
@@ -126,5 +127,10 @@ Detalhes do protocolo em [protocolo.md](protocolo.md). Regras de pareamento e sl
 `dragDropEnabled` está `false` em `tauri.conf.json`. Com o valor padrão, o Tauri intercepta arrastar e soltar no Windows e o arrastar de cartões entre slots (HTML5 drag and drop) não funciona.
 
 ## Testes
+
+- `cargo test`: backend (inline em cada módulo Rust).
+- `npm run test:controller`: página do celular num navegador headless.
+  - `tests/controller-ui.test.mjs`: os testes.
+  - `tests/support/browser.mjs`: abre o navegador e fala com ele por CDP.
 
 Veja [testes.md](testes.md).
