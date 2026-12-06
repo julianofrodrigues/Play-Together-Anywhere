@@ -1,6 +1,6 @@
 # Documentação
 
-Documentação técnica do Play Together Anywhere (versão atual: v0.4.3).
+Documentação técnica do Play Together Anywhere (versão atual: v0.4.4).
 
 | Documento | Conteúdo |
 | --- | --- |
@@ -12,5 +12,6 @@ Documentação técnica do Play Together Anywhere (versão atual: v0.4.3).
 | [testes.md](testes.md) | Testes existentes, último resultado e o que não é coberto |
 | [historico.md](historico.md) | O que foi feito em cada versão, decisões e pendências |
 | [build-0.4.3.md](build-0.4.3.md) | Checklist antes do build da 0.4.3 e roteiro de teste das correções |
+| [build-0.4.4.md](build-0.4.4.md) | Roteiro de teste da 0.4.4 (fim ao fechar a janela, tela preta ao minimizar, R2 no P1) |
 
 O guia de uso para quem só quer executar o app está no [README da raiz](../README.md).

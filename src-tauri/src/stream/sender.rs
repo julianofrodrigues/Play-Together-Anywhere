@@ -102,7 +102,9 @@ impl InputRouter {
         }
         if idx == 0 {
             if let Some(conn) = self.existing {
-                self.hub.apply_input(conn, packet);
+                // (v0.4.4) Mesmo slot da sessão da sala: a transmissão tem prioridade,
+                // senão o reenvio de 1 s da sessão "soltava" o botão segurado.
+                self.hub.apply_stream_input(conn, packet);
                 return;
             }
         }
@@ -375,5 +377,41 @@ mod tests {
         r.apply(&packet(0, buttons::Y));
         assert_eq!(hub.snapshot().slots.iter().filter(|s| s.device.is_some()).count(), 1);
         assert_eq!(backend.handles()[0].state().buttons, buttons::Y);
+    }
+
+    /// (v0.4.4) REPRODUÇÃO do "R2 virando cliques repetidos" no P1: o amigo está na sala
+    /// e assiste à transmissão. A sessão da sala reenvia "nada apertado" a cada 1 s.
+    /// Esse reenvio não pode soltar o gatilho que a transmissão mantém apertado.
+    #[test]
+    fn room_heartbeat_does_not_release_a_trigger_held_through_the_stream() {
+        let backend = Arc::new(MockBackend::default());
+        let hub = Arc::new(Hub::new(backend.clone()));
+        let (tx, _rx) = unbounded_channel();
+        let joined = hub
+            .join(
+                JoinRequest {
+                    credential: Credential::Approved,
+                    client_id: "peer-x".into(),
+                    name: "Ana#4821".into(),
+                    mode: PadKind::Xinput,
+                    link: LinkKind::Lan,
+                },
+                tx,
+            )
+            .unwrap();
+        let r = InputRouter::new(hub.clone(), "Ana#4821", "k", LinkKind::Lan, Some(joined.conn_id));
+        let held = |seq: u16| {
+            let mut v = vec![0u8];
+            v.extend_from_slice(&InputPacket { flags: 1, state: PadState { rt: 255, ..Default::default() }, seq }.encode());
+            v
+        };
+        r.apply(&held(1));
+        assert_eq!(backend.handles()[0].state().rt, 255);
+        // Reenvio da sessão da sala com o estado antigo ("nada apertado").
+        let neutral = InputPacket { flags: 1, state: PadState::default(), seq: 0 }.encode();
+        hub.apply_input(joined.conn_id, &neutral);
+        assert_eq!(backend.handles()[0].state().rt, 255, "o R2 continua apertado");
+        r.apply(&held(2));
+        assert_eq!(backend.handles()[0].state().rt, 255);
     }
 }

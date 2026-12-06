@@ -1,5 +1,66 @@
 # Histórico
 
+## v0.4.4: fim da transmissão ao fechar a janela, tela preta ao minimizar e R2 segurado no P1
+
+Os números de versão nos arquivos ficam a cargo do mantenedor (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`). Protocolo e mensagens não mudaram. **Atualize os dois PCs:** as três mudanças ficam no PC que **transmite**.
+
+### 1. Fechar a janela transmitida encerra a transmissão para todos
+
+**Sintoma:** com a fonte "janela", fechar o jogo no host deixava o outro PC vendo a tela do host.
+
+**Causa:** a troca automática da 0.4.3. Com o jogo em tela cheia exclusiva, a captura de janela não recebe imagem, e a transmissão passava a usar a tela inteira. A partir daí, ninguém conferia mais a janela: fechar o jogo não encerrava nada, e quem assistia via a área de trabalho.
+
+**Correção** (`stream/wgc_win.rs`, `stream/media.rs`): com a fonte "janela", a captura confere a janela a cada 100 ms (`window_state`), **inclusive depois da troca para a tela inteira**. Janela destruída (jogo ou app fechado) encerra a transmissão para todos, com "A janela transmitida foi fechada.". Quem assiste recebe o aviso de fim, e o player fecha.
+
+**Tela inteira não muda:** com a fonte "Tela inteira", nada disso é conferido, e a transmissão continua mostrando o monitor como antes.
+
+### 2. Janela minimizada: tela preta e sem som para quem assiste
+
+**Antes:** a captura de janela simplesmente parava de mandar quadros, e quem assistia via a última imagem congelada, com o som do PC continuando.
+
+**Agora** (`stream/media.rs`, `stream/convert.rs`):
+- Com a janela **minimizada**, quem assiste vê **tela preta** (`black_nv12`, reenviada a cada 1 s para o player não achar que travou) e ouve **silêncio**. O áudio continua saindo como silêncio do Opus, quase sem banda, para voltar sincronizado.
+- Quando a janela volta, a última imagem reaparece na hora, com quadro-chave, e o som volta.
+- O host vê o aviso "A janela transmitida está minimizada ou atrás de outra: quem assiste vê tela preta e sem som até ela voltar.". O aviso some quando a janela volta.
+
+**Decisão: "atrás de outra janela".** Na captura de janela normal, a janela em segundo plano continua aparecendo, porque o Windows entrega só ela, sem o que está por cima. Mas quando a janela foi **trocada pela tela inteira** (jogo em tela cheia exclusiva), estar em segundo plano também deixa a tela preta. Sem isso, quem assiste veria qualquer coisa que o host abrisse por cima do jogo (o próprio app, o navegador, a área de trabalho). Uma janela do mesmo programa em primeiro plano (menu ou diálogo do jogo) conta como o jogo.
+
+### 3. R2 (e qualquer botão segurado) virando cliques repetidos no P1
+
+**Sintoma:** segurar o R2 no P1, no PC que assiste, fazia o jogo do host receber vários cliques em vez de um aperto contínuo. Só no P1.
+
+**Causa:** quem assiste e também está na sala do host tem **dois caminhos** para a mesma manete 1, e os dois chegam ao **mesmo slot** do host:
+1. O canal "input" da transmissão (`StreamPlayer.vue`), que manda o estado real a cada 8 ms a 100 ms.
+2. A sessão da sala (`friend.rs`), que **reenvia o último estado a cada 1 s** para não ser desconectada por silêncio. Com o player aberto, `useFriend.ts` para de atualizar esse estado, então o reenvio repete o estado de antes de o player abrir: "nada apertado".
+
+Com o R2 segurado, a cada segundo chegava um "soltou" pela sessão e, logo depois, um "apertou" pela transmissão. O P2 ao P4 não tinham o problema porque só usam o canal da transmissão.
+
+**Correção** (`controllers.rs`, `stream/sender.rs`): o host dá **prioridade ao canal da transmissão**. Enquanto chegam pacotes por ele (`apply_stream_input`), os pacotes da sessão da sala para o mesmo aparelho são ignorados. Com o player minimizado ou fechado, a transmissão para de mandar, e depois de 1,5 s (`STREAM_INPUT_PRIORITY`) a sessão volta a controlar a manete. Celulares não passam por esse caminho e não mudam.
+
+### 4. Assinatura, versão no rodapé e números de versão
+
+- **Rodapé** (`src/components/AppFooter.vue`, `src/App.vue`): "Play Together Anywhere v0.4.4 · © ano Juliano Ferreira Rodrigues · Licença MIT", embaixo de todas as telas. O player de transmissão, em tela cheia, fica por cima.
+- **Versão sem cópia à mão** (`vite.config.ts`, `src/version.ts`, `src/env.d.ts`): o número vem do `package.json` no build (`__APP_VERSION__`), e o ano é o do build (`__BUILD_YEAR__`). Assim, o rodapé nunca mostra uma versão diferente da do build.
+- **Licença MIT no rodapé, sem "todos os direitos reservados":** o projeto é declarado MIT, e as duas frases se contradizem.
+- **Números de versão** trocados para 0.4.4 em `package.json`, `package-lock.json` (só os dois campos do projeto), `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` (só o pacote do app) e `src-tauri/tauri.conf.json`. O `scripts/package-release.ps1` lê a versão do `tauri.conf.json` e não precisou mudar.
+- **README** atualizado: versão, autor, nomes dos arquivos da Release, novidades da 0.4.3 e da 0.4.4, limitações, problemas comuns, `logs\pta.log` e número de testes.
+
+### Verificado
+
+- `cargo test --lib`: 118 passaram, 0 falhas, 1 ignorado (o de ponta a ponta, que precisa de monitor). Testes novos:
+  - `room_heartbeat_does_not_release_a_trigger_held_through_the_stream` reproduz o bug do R2: gatilho segurado pela transmissão mais o reenvio "nada apertado" da sessão.
+  - `session_input_is_ignored_while_the_stream_drives_the_pad_and_returns_after`: a sessão é ignorada durante a transmissão e volta a valer depois do prazo.
+  - `minimized_window_always_blanks_and_background_only_after_full_screen_swap`: regra da tela preta.
+  - `black_frame_has_nv12_size_and_is_detected_as_black`: quadro preto com tamanho par e cor neutra.
+  - Janela inexistente conta como fechada (`window_state`).
+- `vue-tsc --noEmit` sem erros; 67 testes Node passaram.
+
+### Não testado nesta versão
+
+- Dois PCs reais: fechar e minimizar o jogo (em janela e em tela cheia exclusiva) durante a transmissão.
+- O R2 segurado no jogo de corrida com a 8BitDo e a GameSir T3.
+- Jogos que destroem e recriam a janela ao trocar de modo de vídeo. Para a transmissão, isso conta como "janela fechada" e ela acaba. Se acontecer, transmita a tela inteira ou deixe o jogo em janela.
+
 ## v0.4.3: correções do teste em LAN (tela preta, manete física, retomada e fechamento)
 
 Versão de correção a partir dos testes da 0.4.2 (que não teve build próprio: os números de versão nos arquivos ainda diziam 0.4.1). Protocolo, convites e mensagens da transmissão **não mudaram**: a 0.4.3 conversa com a 0.4.1. Mesmo assim, atualize os dois PCs, porque as correções da manete ficam no PC que assiste e as da retomada ficam no PC que transmite.

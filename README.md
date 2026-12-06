@@ -1,6 +1,8 @@
 # Play Together Anywhere
 
-**Versão: v0.4.1** (Etapa 4: transmitir a janela do jogo e o som para vários amigos ao mesmo tempo, em qualquer sentido, com as manetes de quem assiste controlando o jogo). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+**Versão: v0.4.4** (Etapa 4: transmitir a janela do jogo e o som para vários amigos ao mesmo tempo, em qualquer sentido, com as manetes de quem assiste controlando o jogo). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+
+**Autor:** Juliano Ferreira Rodrigues. © Juliano Ferreira Rodrigues, licença MIT (veja [Licença](#licença)).
 
 ## Propósito
 
@@ -13,7 +15,7 @@ O app transforma até 4 celulares em controles para o PC. Para o jogo, cada celu
 Você não precisa instalar Node, Rust nem nada de programação.
 
 1. Abra a página **[Releases](../../releases/latest)** do projeto.
-2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.4.1_x64-setup.exe`**.
+2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.4.4_x64-setup.exe`**.
 3. Dê dois cliques no arquivo baixado e siga o instalador.
    - Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo**. O aviso aparece porque o app ainda não tem assinatura digital paga.
 4. Abra o **Play Together Anywhere** pelo menu Iniciar.
@@ -21,14 +23,28 @@ Você não precisa instalar Node, Rust nem nada de programação.
 
 | Arquivo | Para quem |
 | --- | --- |
-| `Play Together Anywhere_0.4.1_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
-| `Play Together Anywhere_0.4.1_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
-| `Play Together Anywhere 0.4.1 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
+| `Play Together Anywhere_0.4.4_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
+| `Play Together Anywhere_0.4.4_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
+| `Play Together Anywhere 0.4.4 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
 | `SHA256SUMS.txt` | Opcional: confere se o download não foi corrompido |
 
 Requisitos: Windows 10 ou 11, 64 bits. Para transmitir a tela com pouco atraso, uma placa de vídeo com codificador H.264 (NVIDIA GTX 600 ou mais nova, Intel HD Graphics 4000 ou mais nova, AMD Radeon HD 7000 ou mais nova). Sem ela, o app usa o codificador por software do Windows, que pesa mais na CPU.
 
-Quem já usa a v0.2.x, a v0.3.0 ou a v0.4.0 pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Todos os PCs precisam estar na v0.4.1 para transmitir e assistir**: a v0.4.1 mudou as mensagens da transmissão e não conversa com a v0.4.0.
+Quem já usa uma versão anterior pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Use a mesma versão em todos os PCs.** A v0.4.4 ainda conversa com a v0.4.1 e a v0.4.3, mas as correções só valem com ela nos dois lados. A v0.4.0 não conversa com as versões mais novas.
+
+## Novidades da v0.4.4
+
+- **Fechar o jogo encerra a transmissão.** Com uma **janela** escolhida, fechar o jogo ou o app transmitido encerra a transmissão para todos, inclusive quando o app trocou para a tela inteira por causa da tela cheia exclusiva. Com **Tela inteira**, nada muda: a transmissão continua mostrando o monitor.
+- **Minimizar deixa a tela preta e sem som.** Com a janela do jogo minimizada, quem assiste vê tela preta e não ouve som. Imagem e som voltam quando a janela volta. Se o app trocou para a tela inteira, a tela também fica preta quando outro programa fica em primeiro plano, para nada além do jogo aparecer.
+- **Correção: botão segurado no P1.** Segurar R2 (ou qualquer botão) no P1 de quem assiste chegava ao jogo como vários cliques. Agora o aperto é contínuo.
+- **Assinatura e versão no rodapé** do app.
+
+## Novidades da v0.4.3
+
+- **Jogo em tela cheia exclusiva:** se a janela escolhida não entregar imagem (tela preta para quem assiste), o app troca sozinho para a tela inteira e avisa.
+- **Manete física de quem assiste:** sem drift no analógico (zona morta radial) e sem o P1 alternando entre "toque" e "física". Cada manete mantém a posição (P1 continua P1) se o cabo falhar por um instante.
+- **Retomada:** o player reconecta sozinho quando a conexão cai ou a imagem congela. A transmissão da tela inteira sobrevive a trocas de modo de vídeo (jogo entrando em tela cheia, UAC, tela bloqueada).
+- **Registro de falhas:** se o app fechar sozinho, a causa fica em `logs\pta.log` (veja [Onde ficam os dados](#onde-ficam-os-dados)). Um erro na captura, no codificador ou no áudio encerra só a transmissão, e não o app.
 
 ## Novidades da v0.4.1
 
@@ -51,15 +67,16 @@ Quem já usa a v0.2.x, a v0.3.0 ou a v0.4.0 pode instalar por cima. A identidade
 - **Player em tela cheia.** Quem assiste vê a tela do amigo em tela cheia, com métricas discretas opcionais no canto (**F2**): FPS, latência estimada em ms e modo **LAN** ou **Internet**.
 - **As suas manetes controlam o jogo do amigo.** Até 4 manetes ligadas ao PC de quem assiste viram controles virtuais no PC que transmite (um slot P1–P4 para cada uma), pelo mesmo ViGEmBus dos celulares.
 
-**Limitações da v0.4.1:**
+**Limitações atuais (v0.4.4):**
 
 - O cursor do mouse não aparece na transmissão. Na opção **Tela inteira**, só o monitor principal.
 - Um PC transmite uma coisa por vez (para até 8 amigos) e assiste a um amigo por vez.
 - A imagem é codificada uma vez para todos: se um dos amigos estiver pela Internet, todos recebem a qualidade da Internet. O upload cresce com o número de amigos (veja [Qualidade e banda](#4-qualidade-e-banda)). O app ainda não reduz a taxa sozinho quando a Internet fica lenta.
-- Uma janela minimizada não manda imagem nova (os amigos veem o último quadro) até você restaurá-la.
+- Com a janela minimizada, os amigos veem tela preta e não ouvem som até você restaurá-la. O player deles ainda não mostra o motivo.
+- Jogos que fecham e recriam a janela ao trocar de modo de vídeo encerram a transmissão de janela, como se tivessem sido fechados. Nesses jogos, use **Tela inteira**.
 - Só as manetes vão para o PC que transmite. Teclado e mouse de quem assiste não são enviados.
 - A captura e a codificação só existem no Windows. Num PC com Linux ou macOS (modo de desenvolvimento) dá para assistir, mas não para transmitir.
-- Ainda não foi testado com dois PCs reais nem com jogos de verdade. O teste automático de ponta a ponta (captura real, dois receptores no mesmo PC) mostrou imagem e som chegando aos dois; veja [Testes](#testes-do-backend).
+- Testado pelo autor em dois PCs na mesma rede local, com jogo em tela cheia e manetes físicas USB. Pela Internet entre redes diferentes, ainda não foi testado.
 
 ## Novidades da v0.3.0
 
@@ -182,6 +199,7 @@ Na pasta de dados do app: no Windows, `%APPDATA%\org.playtogetheranywhere.app\`.
 | --- | --- |
 | `trust.json` | Amigos confiáveis (para o host) e salas conhecidas (para o amigo). Só tem nomes e chaves públicas, nada secreto. |
 | `network.json` | Opcional. Servidores STUN e TURN. |
+| `logs\pta.log` | Registro de falhas (v0.4.3): início e fim de cada execução e a causa, se o app fechar sozinho. Ao passar de 512 KB, vira `pta.log.old`. Nada sai do PC. |
 
 A chave privada do `Nick#ID` continua só no cofre do Windows (veja [Observações](#observações)).
 
@@ -202,7 +220,7 @@ A chave privada do `Nick#ID` continua só no cofre do Windows (veja [Observaçõ
 
 ---
 
-## Passo a passo: transmitir o jogo para os amigos (v0.4.1)
+## Passo a passo: transmitir o jogo para os amigos (v0.4.4)
 
 Quem **transmite** é o PC onde o jogo está rodando. Quem **assiste** vê o jogo em tela cheia e joga com as manetes ligadas ao próprio PC. Uma transmissão pode ir para vários amigos ao mesmo tempo, cada um da sua casa. Não importa quem é o dono da sala: qualquer um pode transmitir.
 
@@ -224,7 +242,8 @@ Quem **transmite** é o PC onde o jogo está rodando. Quem **assiste** vê o jog
 O painel mostra **🔴 Ao vivo**, a janela transmitida, a resolução, o codificador (por exemplo `NVIDIA H.264 Encoder MFT (GPU)`) e a situação de cada amigo: **convidado**, **conectando…**, **assistindo** ou **saiu**.
 
 - **Convidar mais alguém** durante a transmissão: clique em **Convidar** ao lado do amigo (precisa estar conectado à sala). Para quem saiu, **Convidar de novo**.
-- **Encerrar para todos:** **⏹ Parar transmissão**. A transmissão também acaba se você fechar a janela transmitida.
+- **Encerrar para todos:** **⏹ Parar transmissão**. Com uma janela escolhida, a transmissão também acaba quando você fecha o jogo. Com **Tela inteira**, ela continua até você parar.
+- **Pausar a imagem:** minimize a janela transmitida. Os amigos veem tela preta e sem som até você restaurá-la. Com **Tela inteira**, minimizar não muda nada.
 - Se um amigo sair ou cair, a transmissão continua para os outros.
 
 Só a janela escolhida vai para os amigos, sem o cursor do mouse, mesmo se outra janela ficar por cima. O **som** vai inteiro: tudo o que o PC toca (inclusive avisos de outros programas). Silencie o que você não quer que eles ouçam.
@@ -275,7 +294,7 @@ Só as manetes vão para o PC de quem transmite. O teclado e o mouse continuam n
 | --- | --- |
 | O botão **📺 Transmitir** está apagado | Nenhum amigo está conectado agora. Entre na sala do amigo (ou convide-o) de novo. |
 | O jogo não aparece na lista de janelas | Clique em **↻ Atualizar lista**. Janelas minimizadas aparecem marcadas: restaure o jogo antes. Se ainda não aparecer, use **Tela inteira**. |
-| Os amigos veem a janela preta ou parada | Alguns jogos em tela cheia exclusiva não entregam imagem para a captura de janela. Mude o jogo para **Borderless** (tela cheia sem borda) ou transmita a **Tela inteira**. |
+| Os amigos veem a tela preta | Se a janela estiver minimizada, é o esperado: restaure o jogo. Jogos em tela cheia exclusiva não entregam imagem à captura de janela, e em até 4 s o app troca sozinho para a tela inteira, com um aviso. Para transmitir só a janela, mude o jogo para **Borderless** (tela cheia sem borda) ou modo janela. |
 | "A janela transmitida foi fechada" | O jogo foi fechado ou reiniciado. Abra o jogo de novo e comece outra transmissão. |
 | "Não foi possível capturar a tela" | Outro programa pode estar usando a captura da tela (alguns gravadores fazem isso), ou a tela está bloqueada. Feche o outro programa, desbloqueie o PC e tente de novo. |
 | Apertei Esc e o jogo sumiu | O player só foi minimizado. Clique em **▶ Voltar à transmissão**, embaixo da tela ou no painel. |
@@ -620,7 +639,9 @@ powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 
 No PowerShell, use `npm.cmd` no lugar de `npm` se o Windows bloquear scripts ("execução de scripts foi desabilitada").
 
-O `npm run tauri build` gera os instaladores em `src-tauri/target/release/bundle/`. A primeira vez pode levar mais de 20 minutos. O script copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag `v0.4.1` e anexe os arquivos dessa pasta. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
+O `npm run tauri build` gera os instaladores em `src-tauri/target/release/bundle/`. A primeira vez pode levar mais de 20 minutos. O script copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag `v0.4.4` e anexe os arquivos dessa pasta.
+
+Para uma versão nova, troque o número em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. O rodapé do app lê a versão do `package.json` no build, e o script de release, a do `tauri.conf.json`. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
 
 ### Testes do backend
 
@@ -629,7 +650,7 @@ cd src-tauri
 cargo test
 ```
 
-São 110 testes: 109 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os 84 da v0.3.0 cobrem:
+São 119 testes: 118 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes da v0.4.3 e da v0.4.4 estão descritos em [doc/historico.md](doc/historico.md). Os 84 da v0.3.0 cobrem:
 
 - o convite de amigo: assinatura do Nick#ID (inclusive forjada e repetida), aprovação, recusa, amigo confiável, convite de uso único e sala cheia;
 - a conexão **LAN Direta** ponta a ponta (descoberta por UDP, WebSocket, cartão e entrada no controle virtual) e a **Internet P2P** ponta a ponta com WebRTC real (dois pares no mesmo PC, sem STUN);
@@ -664,7 +685,9 @@ cargo test stream::tests::end_to_end -- --ignored --nocapture
 npm run test:friend
 ```
 
-São 5 testes do `friendPacket.ts` (conversão da manete do navegador para o pacote de 16 bytes). Precisam do Node 22.18 ou mais novo.
+São 11 testes (Node 22.18 ou mais novo):
+- 5 do `friendPacket.ts`: conversão da manete do navegador para o pacote de 16 bytes;
+- 6 da v0.4.3 em `tests/friend-packet-043.test.mjs`: zona morta radial, gatilho em repouso, flag de manete física no pacote neutro e posições P1 a P4 estáveis.
 
 ### Testes do player de transmissão
 
@@ -711,6 +734,10 @@ Veja a pasta [`doc/`](doc/README.md): arquitetura, controles de celular, protoco
 - Se você apagar o item `org.playtogetheranywhere.app` do cofre do sistema, uma nova identidade será criada na próxima abertura. A anterior não pode ser recuperada.
 - O projeto ViGEmBus foi arquivado pelo autor, mas o instalador continua disponível e funcional no Windows 10 e 11.
 
+## Autor
+
+Criado e mantido por **Juliano Ferreira Rodrigues**. A assinatura e a versão aparecem no rodapé do app (`src/components/AppFooter.vue`).
+
 ## Licença
 
-MIT (informada em `package.json` e `Cargo.toml`). Adicione um arquivo `LICENSE` antes de publicar.
+© Juliano Ferreira Rodrigues. MIT (informada em `package.json` e `Cargo.toml`). Adicione um arquivo `LICENSE` antes de publicar.

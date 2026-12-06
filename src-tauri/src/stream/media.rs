@@ -79,6 +79,29 @@ const NO_FRAME_FALLBACK: Duration = Duration::from_secs(3);
 #[cfg(windows)]
 const BLACK_FALLBACK: Duration = Duration::from_secs(4);
 
+/// (v0.4.4) De quanto em quanto tempo a captura confere se a janela foi fechada ou minimizada.
+#[cfg(windows)]
+const WINDOW_POLL: Duration = Duration::from_millis(100);
+
+/// (v0.4.4) A janela escolhida está escondida, e quem assiste deve ver preto e ouvir silêncio?
+///
+/// - **Minimizada:** sempre. A captura de janela só teria a última imagem congelada,
+///   e o pedido é tela preta e sem som até ela voltar.
+/// - **Em segundo plano:** só quando a janela foi trocada pela tela inteira (jogo em
+///   tela cheia exclusiva, veja `fell_back`). Nesse modo a captura mostra o monitor
+///   inteiro, e sem isto quem assiste veria qualquer outra coisa que o host abrisse
+///   por cima do jogo. Na captura de janela normal, a janela em segundo plano continua
+///   aparecendo (o Windows entrega só ela, sem o que está por cima).
+#[cfg(windows)]
+fn hides_stream(state: super::wgc_win::WindowState, fell_back: bool) -> bool {
+    use super::wgc_win::WindowState;
+    match state {
+        WindowState::Minimized => true,
+        WindowState::Background => fell_back,
+        WindowState::Foreground | WindowState::Gone => false,
+    }
+}
+
 /// (v0.4.3) Roda `f` capturando um possível panic. Em vez de derrubar o app, o panic vira uma
 /// mensagem de erro (e já foi gravado em `logs/pta.log` pelo `crashlog`).
 #[cfg(windows)]
@@ -101,6 +124,8 @@ pub struct MediaPipeline {
     force_key: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     bitrate: Arc<AtomicU32>,
+    /// (v0.4.4) Janela transmitida escondida: vídeo preto e áudio em silêncio.
+    blank: Arc<AtomicBool>,
     params: SendParams,
 }
 
@@ -136,6 +161,7 @@ impl MediaPipeline {
             force_key: Arc::new(AtomicBool::new(true)),
             stop: Arc::new(AtomicBool::new(false)),
             bitrate: Arc::new(AtomicU32::new(params.video_bitrate)),
+            blank: Arc::new(AtomicBool::new(false)),
             params,
         })
     }
@@ -230,7 +256,7 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
     // o resultado da abertura volta por este canal.
     let (opened_tx, opened_rx) = std::sync::mpsc::channel::<Result<(), String>>();
     {
-        let (stop, up, fk) = (m.stop.clone(), up.clone(), m.force_key.clone());
+        let (stop, up, fk, blank) = (m.stop.clone(), up.clone(), m.force_key.clone(), m.blank.clone());
         let up2 = up.clone();
         std::thread::Builder::new()
             .name("pta-capture".into())
@@ -269,6 +295,15 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                 let mut fell_back = false;
                 let mut black_now = false; // o último quadro recebido era preto
                 let mut watch_since = Instant::now(); // marco zero da espera por imagem útil
+                // (v0.4.4) Janela escondida (minimizada, ou atrás de outra quando trocada pela
+                // tela inteira): quem assiste vê preto e ouve silêncio. `saved` guarda a última
+                // imagem de verdade para reaparecer na hora em que a janela volta.
+                let mut hidden = false;
+                let mut saved: Option<(Vec<u8>, u32, u32)> = None;
+                let mut last_poll = Instant::now() - WINDOW_POLL;
+                // Aviso "fixo" da transmissão (a troca para a tela inteira); os avisos
+                // passageiros voltam para ele quando passam.
+                let mut base_warning = String::new();
                 // Um panic na captura encerra só esta transmissão (com aviso), não o app inteiro.
                 let outcome = guarded("a captura de tela", || {
                 while !stop.load(Ordering::Relaxed) {
@@ -278,11 +313,48 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                         }
                         return;
                     }
-                    if let (Some(id), false) = (window_id, fell_back) {
-                        // Janela minimizada não manda imagem de propósito: não é defeito.
-                        if super::wgc_win::find_window(id).is_some_and(|w| w.minimized) {
-                            watch_since = Instant::now();
+                    // (v0.4.4) Fonte "janela": confere a janela, mesmo depois da troca para a
+                    // tela inteira. Antes, com a troca, fechar o jogo deixava quem assiste vendo
+                    // a área de trabalho do host. Agora a transmissão acaba para todos. A fonte
+                    // "tela inteira" (window_id = None) não passa por aqui e segue como antes.
+                    if let Some(id) = window_id {
+                        if last_poll.elapsed() >= WINDOW_POLL {
+                            last_poll = Instant::now();
+                            let state = super::wgc_win::window_state(id);
+                            if state == super::wgc_win::WindowState::Gone {
+                                if !stop.swap(true, Ordering::Relaxed) {
+                                    up(MediaUpdate::Failed("A janela transmitida foi fechada.".into()));
+                                }
+                                return;
+                            }
+                            let hide = hides_stream(state, fell_back);
+                            if hide != hidden {
+                                hidden = hide;
+                                blank.store(hide, Ordering::Relaxed);
+                                if hide {
+                                    let (w, h) = latest.as_ref().map(|l| (l.1, l.2)).unwrap_or((1280, 720));
+                                    saved = latest.take();
+                                    latest = Some(super::convert::black_nv12(w, h));
+                                    up(MediaUpdate::Warning(
+                                        "A janela transmitida está minimizada ou atrás de outra: quem assiste vê tela preta e sem som até ela voltar."
+                                            .into(),
+                                    ));
+                                } else {
+                                    latest = saved.take();
+                                    up(MediaUpdate::Warning(base_warning.clone()));
+                                }
+                                // Mostra a mudança na hora, com quadro-chave para quem assiste.
+                                fresh = latest.is_some();
+                                fk.store(true, Ordering::Relaxed);
+                            }
                         }
+                    }
+                    if hidden {
+                        // Sem capturar: só reenvia o quadro preto (a cada 1 s, abaixo).
+                        watch_since = Instant::now();
+                        std::thread::sleep(Duration::from_millis(16));
+                    }
+                    if let (Some(_), false, false) = (window_id, fell_back, hidden) {
                         let no_frames = latest.is_none() && watch_since.elapsed() >= NO_FRAME_FALLBACK;
                         let only_black = black_now && watch_since.elapsed() >= BLACK_FALLBACK;
                         if no_frames || only_black {
@@ -293,11 +365,14 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                                     latest = None;
                                     fresh = false;
                                     errors = 0;
-                                    up(MediaUpdate::Warning(
-                                        "Esta janela não entrega imagem (comum em jogos em tela cheia exclusiva). \
-                                         Transmitindo a tela inteira no lugar."
-                                            .into(),
-                                    ));
+                                    base_warning = "Esta janela não entrega imagem (comum em jogos em tela cheia exclusiva). \
+                                         Transmitindo a tela inteira no lugar. Fechar o jogo encerra a transmissão; \
+                                         minimizar ou trocar de janela deixa a tela preta para quem assiste."
+                                        .into();
+                                    up(MediaUpdate::Warning(base_warning.clone()));
+                                    // Já confere o primeiro plano: a tela inteira não pode vazar nada.
+                                    last_poll = Instant::now() - WINDOW_POLL;
+                                    continue;
                                 }
                                 Err(e) => {
                                     if !stop.swap(true, Ordering::Relaxed) {
@@ -310,7 +385,8 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                     }
                     let scale = if cap.source_width() > params.max_width { 2 } else { 1 };
                     let wait = min_gap.saturating_sub(last_sent.elapsed()).as_millis().max(1) as u32;
-                    match cap.next_frame(wait.min(16), scale, &mut buf) {
+                    let captured = if hidden { Ok(None) } else { cap.next_frame(wait.min(16), scale, &mut buf) };
+                    match captured {
                         Ok(Some((w, h))) if w > 0 && h > 0 => {
                             let black = super::convert::is_black_nv12(&buf, w, h);
                             // Imagem útil chegou: reinicia a contagem da espera.
@@ -321,7 +397,7 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                             latest = Some((std::mem::take(&mut buf), w, h));
                             fresh = true;
                             if errors >= CAPTURE_WARN_AFTER {
-                                up(MediaUpdate::Warning(String::new())); // voltou: apaga o aviso
+                                up(MediaUpdate::Warning(base_warning.clone())); // voltou: apaga o aviso passageiro
                             }
                             errors = 0;
                         }
@@ -383,7 +459,7 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
     }
 
     // Áudio: loopback -> quadros de 10 ms -> Opus -> RTP.
-    let (stop, audio) = (m.stop.clone(), m.audio.clone());
+    let (stop, audio, blank) = (m.stop.clone(), m.audio.clone(), m.blank.clone());
     std::thread::Builder::new()
         .name("pta-audio".into())
         .spawn(move || {
@@ -395,7 +471,13 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
             let mut packet = [0u8; MAX_PACKET];
             let r = guarded("o áudio", || super::audio_win::run(&stop, |pcm| {
                 pacer.push(pcm);
-                while let Some(chunk) = pacer.pop(Instant::now()) {
+                while let Some(mut chunk) = pacer.pop(Instant::now()) {
+                    // (v0.4.4) Janela escondida: silêncio no lugar do som do PC. Os pacotes
+                    // continuam saindo (o Opus manda silêncio quase sem banda), então o som
+                    // volta sincronizado com a imagem.
+                    if blank.load(Ordering::Relaxed) {
+                        chunk.fill(0.0);
+                    }
                     if let Ok(n) = enc.encode(&chunk, &mut packet) {
                         let sample = Sample { data: packet[..n].to_vec().into(), duration: Duration::from_millis(FRAME_MS), ..Default::default() };
                         let _ = rt.block_on(audio.write_sample(&sample));
@@ -426,6 +508,21 @@ mod tests {
         assert_eq!(SendParams::for_routes([LinkKind::Lan, LinkKind::Lan]), SendParams::for_route(LinkKind::Lan));
         assert_eq!(SendParams::for_routes([LinkKind::Lan, LinkKind::Internet]), SendParams::for_route(LinkKind::Internet));
         assert_eq!(SendParams::for_routes([]), SendParams::for_route(LinkKind::Lan));
+    }
+
+    /// (v0.4.4) Quando quem assiste deve ver tela preta e ouvir silêncio.
+    #[cfg(windows)]
+    #[test]
+    fn minimized_window_always_blanks_and_background_only_after_full_screen_swap() {
+        use crate::stream::wgc_win::WindowState::*;
+        for fell_back in [false, true] {
+            assert!(hides_stream(Minimized, fell_back), "minimizada: sempre preto");
+            assert!(!hides_stream(Foreground, fell_back), "em primeiro plano: imagem normal");
+        }
+        // Captura de janela normal: a janela atrás de outra continua aparecendo sozinha.
+        assert!(!hides_stream(Background, false));
+        // Trocada pela tela inteira: atrás de outra, a tela inteira mostraria outra coisa.
+        assert!(hides_stream(Background, true));
     }
 
     #[test]

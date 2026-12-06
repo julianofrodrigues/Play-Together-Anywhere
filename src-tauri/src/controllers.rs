@@ -33,6 +33,10 @@ use crate::protocol::{InputPacket, PadState};
 pub const MAX_SLOTS: usize = 4;
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
 pub const MODE_SWITCH_COOLDOWN: Duration = Duration::from_secs(1);
+/// (v0.4.4) Depois do último pacote pela transmissão, por quanto tempo a sessão da sala
+/// fica sem controlar o mesmo aparelho. O player manda a cada 100 ms no mínimo; com o
+/// player minimizado ou fechado, a sessão volta a valer depois deste tempo.
+pub const STREAM_INPUT_PRIORITY: Duration = Duration::from_millis(1500);
 const MAX_PIN_FAILURES: u32 = 5;
 const NAME_MAX: usize = 24;
 const CLIENT_ID_MAX: usize = 64;
@@ -154,6 +158,9 @@ struct Device {
     /// Ordem de chegada, para escolher quem é substituído.
     joined_seq: u64,
     tx: UnboundedSender<ServerMsg>,
+    /// (v0.4.4) Até quando a manete deste aparelho chega pelo canal da transmissão.
+    /// Nesse tempo os pacotes da sessão da sala são ignorados (veja `apply_stream_input`).
+    stream_until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -508,6 +515,7 @@ impl Hub {
                     connected_at_ms: now_ms(),
                     joined_seq: conn,
                     tx,
+                    stream_until: None,
                 },
             );
             st.slots[slot].conn = Some(conn);
@@ -534,11 +542,43 @@ impl Hub {
         }
     }
 
-    /// Aplica um pacote de 16 bytes. Retorna `false` se o pacote for inválido.
+    /// Aplica um pacote de 16 bytes vindo da sessão do aparelho (WebSocket do
+    /// celular ou sessão da sala do amigo). Retorna `false` se o pacote for inválido.
     pub fn apply_input(&self, conn: u64, bytes: &[u8]) -> bool {
+        self.apply_input_from(conn, bytes, false)
+    }
+
+    /// (v0.4.4) Aplica um pacote que chegou pelo canal "input" da transmissão.
+    ///
+    /// Por que existe: um amigo que está na sala e assiste à transmissão tem
+    /// **dois** caminhos para a mesma manete 1 (o mesmo slot). A sessão da sala
+    /// (`friend.rs`) reenvia o último estado a cada 1 s para não cair por
+    /// silêncio, e esse estado é o de antes de o player abrir ("nada apertado").
+    /// Com o R2 segurado pelo canal da transmissão, a cada segundo chegava um
+    /// "soltou" pela sessão: o jogo via cliques repetidos em vez de um botão
+    /// segurado. Enquanto a transmissão estiver mandando a manete (a cada 100 ms
+    /// no mínimo), a sessão da sala é ignorada para este aparelho.
+    pub fn apply_stream_input(&self, conn: u64, bytes: &[u8]) -> bool {
+        self.apply_input_from(conn, bytes, true)
+    }
+
+    fn apply_input_from(&self, conn: u64, bytes: &[u8], from_stream: bool) -> bool {
         let Ok(packet) = InputPacket::decode(bytes) else {
             return false;
         };
+        {
+            let mut st = self.lock();
+            let Some(dev) = st.devices.get_mut(&conn) else {
+                return true;
+            };
+            let now = Instant::now();
+            if from_stream {
+                dev.stream_until = Some(now + STREAM_INPUT_PRIORITY);
+            } else if dev.stream_until.is_some_and(|t| now < t) {
+                // A transmissão manda nesta manete agora: o pacote da sessão é ignorado.
+                return true;
+            }
+        }
         let source = if packet.is_physical() { InputSource::Gamepad } else { InputSource::Touch };
         let wanted = if packet.is_dinput() { PadKind::Dinput } else { PadKind::Xinput };
         let changed = {
@@ -797,6 +837,24 @@ mod tests {
         assert_eq!(dev.source, InputSource::Gamepad);
         assert_eq!(dev.mode, PadKind::Xinput);
         assert!(dev.virtual_pad);
+    }
+
+    #[test]
+    fn session_input_is_ignored_while_the_stream_drives_the_pad_and_returns_after() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        let j = join(&hub, Credential::Token(token), "a").0.unwrap();
+        // Sem transmissão: a sessão manda normalmente.
+        hub.apply_input(j.conn_id, &packet(0, buttons::A));
+        assert_eq!(backend.handles()[0].state().buttons, buttons::A);
+        // A transmissão assume: a sessão é ignorada.
+        hub.apply_stream_input(j.conn_id, &packet(0, buttons::B));
+        hub.apply_input(j.conn_id, &packet(0, 0));
+        assert_eq!(backend.handles()[0].state().buttons, buttons::B);
+        // Player fechado: depois do prazo, a sessão volta a valer.
+        hub.lock().devices.get_mut(&j.conn_id).unwrap().stream_until = Some(Instant::now());
+        hub.apply_input(j.conn_id, &packet(0, buttons::X));
+        assert_eq!(backend.handles()[0].state().buttons, buttons::X);
     }
 
     #[test]

@@ -30,7 +30,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
 };
 
@@ -132,6 +132,51 @@ pub fn find_window(id: u64) -> Option<WindowInfo> {
         return None;
     }
     describe(hwnd(id))
+}
+
+/// (v0.4.4) Situação da janela escolhida para transmitir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowState {
+    /// A janela foi destruída (o jogo ou o app foi fechado).
+    Gone,
+    /// Minimizada na barra de tarefas.
+    Minimized,
+    /// Aberta, mas outro programa está em primeiro plano.
+    Background,
+    /// Aberta e em primeiro plano (ela, ou outra janela do mesmo programa).
+    Foreground,
+}
+
+/// (v0.4.4) Consulta barata (três chamadas do Windows), feita a cada 100 ms pela captura.
+///
+/// Usa `IsWindow` em vez de `find_window`: um jogo que esconde a janela por um instante
+/// (carregando, trocando de modo de vídeo) não conta como "fechado". Só a janela
+/// destruída conta.
+pub fn window_state(id: u64) -> WindowState {
+    unsafe {
+        let h = hwnd(id);
+        if id == 0 || !IsWindow(Some(h)).as_bool() {
+            return WindowState::Gone;
+        }
+        if IsIconic(h).as_bool() {
+            return WindowState::Minimized;
+        }
+        let fg = GetForegroundWindow();
+        if fg == h {
+            return WindowState::Foreground;
+        }
+        // Outra janela do mesmo programa (menu, caixa de diálogo do jogo) também vale.
+        let (mut pid, mut fg_pid) = (0u32, 0u32);
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        }
+        if pid != 0 && pid == fg_pid {
+            WindowState::Foreground
+        } else {
+            WindowState::Background
+        }
+    }
 }
 
 pub struct WindowCapturer {
@@ -270,5 +315,8 @@ mod tests {
         // Um id que não é janela não passa pela validação.
         assert!(find_window(0).is_none());
         assert!(find_window(0xDEAD_BEE0).is_none());
+        // (v0.4.4) Janela que não existe conta como fechada.
+        assert_eq!(window_state(0), WindowState::Gone);
+        assert_eq!(window_state(0xDEAD_BEE0), WindowState::Gone);
     }
 }

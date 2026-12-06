@@ -80,6 +80,17 @@ pub fn bgra_to_nv12(src: &[u8], pitch: usize, src_w: u32, src_h: u32, scale: u32
 /// quadros pretos (jogo em tela cheia exclusiva). Olha só o plano de luminância
 /// (Y), em ~4 mil pontos espalhados, então custa quase nada. Preto na faixa
 /// limitada é Y = 16; aceita até 20 para tolerar ruído de compressão.
+/// (v0.4.4) Quadro NV12 todo preto (Y = 16, cor neutra = 128), enviado no lugar da
+/// imagem enquanto a janela transmitida está minimizada. O tamanho é arredondado
+/// para par, como o NV12 exige.
+pub fn black_nv12(w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    let (w, h) = (w.max(2) & !1, h.max(2) & !1);
+    let y = (w * h) as usize;
+    let mut v = vec![16u8; y + y / 2];
+    v[y..].fill(128);
+    (v, w, h)
+}
+
 pub fn is_black_nv12(nv12: &[u8], w: u32, h: u32) -> bool {
     let n = (w as usize) * (h as usize);
     if n == 0 || nv12.len() < n {
@@ -92,6 +103,15 @@ pub fn is_black_nv12(nv12: &[u8], w: u32, h: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn black_frame_has_nv12_size_and_is_detected_as_black() {
+        let (v, w, h) = black_nv12(1921, 1081);
+        assert_eq!((w, h), (1920, 1080));
+        assert_eq!(v.len(), 1920 * 1080 * 3 / 2);
+        assert!(is_black_nv12(&v, w, h));
+        assert!(v[(w * h) as usize..].iter().all(|&c| c == 128), "cor neutra, sem tom verde");
+    }
 
     #[test]
     fn black_detector_flags_only_all_black_frames() {
