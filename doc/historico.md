@@ -1,5 +1,73 @@
 # Histórico
 
+## v0.4.3: correções do teste em LAN (tela preta, manete física, retomada e fechamento)
+
+Versão de correção a partir dos testes da 0.4.2 (que não teve build próprio: os números de versão nos arquivos ainda diziam 0.4.1). Protocolo, convites e mensagens da transmissão **não mudaram**: a 0.4.3 conversa com a 0.4.1. Mesmo assim, atualize os dois PCs, porque as correções da manete ficam no PC que assiste e as da retomada ficam no PC que transmite.
+
+### 1. Tela preta ao transmitir a janela de um jogo
+
+**Sintoma:** o host mostrava "Ao vivo", o outro PC recebia só o som e a tela ficava preta. Com "Tela inteira" funcionava. O teste foi com Sonic & SEGA All-Stars Racing em tela cheia.
+
+**Causa:** a captura de janela (Windows Graphics Capture) não recebe imagem de jogos em **tela cheia exclusiva**. Nesse modo, o jogo desenha direto no monitor e passa por fora da composição do Windows, que é de onde o Graphics Capture tira a imagem. A captura abre sem erro, mas não entrega nenhum quadro ou só entrega quadros pretos. O som vem por outro caminho (loopback do áudio do sistema), por isso continuava chegando.
+
+**Correção** (`stream/media.rs`, `stream/convert.rs`):
+- Se a janela não entrega **nenhum quadro em 3 s**, ou só quadros **pretos por 4 s**, a transmissão troca sozinha para a tela inteira e mostra o aviso "Esta janela não entrega imagem (comum em jogos em tela cheia exclusiva). Transmitindo a tela inteira no lugar."
+- A detecção de quadro preto (`is_black_nv12`) olha cerca de 4 mil pontos da luminância, então quase não custa CPU.
+- Janela **minimizada** não conta como defeito: a espera recomeça enquanto ela estiver minimizada.
+- Depois da troca, fechar o jogo não encerra a transmissão, porque a fonte passou a ser a tela.
+
+**Alternativa para quem quer só a janela:** pôr o jogo em modo janela ou "tela cheia sem borda" (borderless). Nesses modos o Graphics Capture funciona e nada além do jogo aparece.
+
+### 2. Manete física no PC que assiste: drift e P1 oscilando
+
+**Sintomas:** com a 8BitDo (modelo Black Myth: Wukong, USB) e, em menor grau, a GameSir T3 (USB), o analógico "andava sozinho" no jogo do host. O P1 alternava na tela entre "toque" e "física". O controle virtual do celular e o Ace Gamer Pocket ligado direto no host funcionaram bem. Isso mostrou que o problema estava no caminho **manete física → player → canal "input"**.
+
+**Causas e correções:**
+
+| Causa | Correção | Arquivo |
+| --- | --- | --- |
+| Zona morta **quadrada** de 0,1 por eixo e sem reescala. Analógico parado em 0,12 num eixo passava como movimento | Zona morta **radial** de 0,15 com reescala, igual à do celular. Fora dela, o valor começa do zero, sem salto | `friendPacket.ts` |
+| Gatilho solto que descansa em 2% a 4% chegava ao jogo como meio apertado | Abaixo de 5% conta como solto | `friendPacket.ts` |
+| O canal "input" é sem ordem. Um pacote velho (alavanca inclinada) que chegava depois do novo (alavanca solta) deixava a alavanca presa até o próximo reenvio | O host descarta pacotes que chegam atrasados, pelo número de sequência (u16, com volta no 65535) | `stream/sender.rs` |
+| O pacote neutro de "soltar tudo" saía **sem a flag de manete física**. Cada vez que a manete sumia por um instante (cabo, janela sem foco), o host marcava o slot como "toque" e voltava para "física" no pacote seguinte | O pacote neutro de quem já usava manete física continua marcado como física. No host, um pacote neutro sem a flag também não rebaixa mais um aparelho físico para "toque" | `friendPacket.ts`, `StreamPlayer.vue`, `useFriend.ts`, `controllers.rs` |
+| A posição P1 a P4 era a ordem da lista atual. Se uma manete sumia por um instante, a outra "subia" para P1 | Posições estáveis (`PadSlots`): cada manete mantém a posição enquanto estiver ligada, e se sumir por um instante volta ao mesmo lugar | `padSlots.ts`, `StreamPlayer.vue` |
+
+### 3. Retomada da transmissão em LAN
+
+**Sintoma:** às vezes dava para voltar à transmissão, às vezes era preciso parar e transmitir de novo. No teste, com a tela inteira, o PC que assistia perdeu a imagem e o botão de voltar não funcionou.
+
+**Causas e correções:**
+
+| Causa | Correção | Arquivo |
+| --- | --- | --- |
+| Com a tela inteira, 50 erros seguidos de captura (cerca de 5 s) **encerravam a transmissão para todos**. Isso acontece quando um jogo entra ou sai de tela cheia, troca a resolução, abre a tela do UAC ou bloqueia a tela. Depois disso, "Voltar" respondia "Esta transmissão já terminou." | A tela inteira tolera até cerca de 60 s de erros. Enquanto isso, o host mostra "A captura da tela foi interrompida… Tentando recuperar…", e o aviso some quando a imagem volta. Uma **janela** fechada continua encerrando na hora, como pedido | `stream/media.rs`, `stream/mod.rs` |
+| Quando a **sessão** com o amigo caía e voltava, quem assistia saía da lista e a transmissão não era oferecida de novo | O host lembra quem estava assistindo. Quando o mesmo amigo (mesma chave) reconecta, a oferta é enviada sozinha e o player abre direto, sem "Assistir" | `stream/mod.rs` |
+| Com a conexão de vídeo caída (`failed`), instável por muito tempo (`disconnected`) ou com a imagem congelada, o player ficava parado esperando um clique em "Reconectar" | O player reconecta sozinho: na hora em `failed`, depois de 6 s em `disconnected`, ou depois de 8 s sem quadro novo (o host reenvia a imagem parada a cada 1 s). São até 5 tentativas seguidas, e o contador zera quando a imagem volta. Só depois disso aparece o botão | `StreamPlayer.vue`, `useStream.ts` |
+
+**O que ainda encerra a transmissão de propósito:** o host clicar em **Parar**, a **janela** transmitida ser fechada (com fonte "janela"), ou o host fechar o app.
+
+### 4. App fechou sozinho
+
+**Situação:** a falha não se repetiu e não havia nenhum registro. Na versão anterior, o build de release usava `panic = "abort"`: qualquer erro de programação em qualquer thread (codificador, captura, áudio) fechava o app na hora, sem mensagem e sem log. Essa é a explicação mais provável para o fechamento, mas não foi confirmada.
+
+**Correções** (`crashlog.rs`, `lib.rs`, `stream/media.rs`, `Cargo.toml`):
+- **Registro de falhas** em `%APPDATA%\org.playtogetheranywhere.app\logs\pta.log`. O arquivo guarda o início e o fim de cada execução, panics (mensagem, arquivo e linha, thread e pilha) e falhas nativas do Windows (código e endereço). Ao abrir, o app avisa no log se a execução anterior **não terminou normalmente**. O log passa de 512 KB para `pta.log.old`, e nada sai do PC.
+- `panic = "unwind"` no release. As threads de **captura, codificador e áudio** rodam protegidas (`guarded`): um panic nelas encerra só a transmissão, com a mensagem "Erro interno em …", e o app continua aberto.
+
+### Verificado
+
+- `cargo test --lib`: 114 passaram, 0 falhas, 1 ignorado (o de ponta a ponta, que precisa de monitor).
+- `vue-tsc --noEmit` sem erros.
+- 67 testes Node (`friend-packet`, `friend-packet-043`, `gamepad-map`, `stream-metrics`) passaram. Testes novos: quadro preto, pacotes fora de ordem, pacote neutro que não rebaixa manete física, retomada depois da queda da sessão e data do log.
+- Testes Node novos (`tests/friend-packet-043.test.mjs`): zona morta radial, reescala, gatilho em repouso, flag física no pacote neutro e posições estáveis.
+
+### Não testado nesta versão
+
+- Dois PCs reais com o jogo em tela cheia exclusiva (a troca automática para a tela inteira).
+- As manetes 8BitDo e GameSir T3 no PC que assiste.
+- Queda e volta da rede de verdade durante a transmissão.
+- O registro de uma falha nativa real (só o caminho do panic tem teste indireto).
+
 ## v0.4.1: escolher a janela, vários amigos e voltar à transmissão
 
 Convites, Nick#ID, celulares e o pacote de 16 bytes continuam iguais. **As mensagens da transmissão mudaram**: a v0.4.1 não transmite para a v0.4.0 nem assiste a ela.

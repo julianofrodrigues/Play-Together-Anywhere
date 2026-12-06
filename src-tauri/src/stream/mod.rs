@@ -31,7 +31,7 @@ pub mod sender;
 #[cfg(windows)]
 mod wgc_win;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -257,6 +257,10 @@ struct Broadcast {
     encoder: Option<(String, bool, u32, u32)>,
     warning: Option<String>,
     next_gen: u64,
+    /// (v0.4.3) Chaves públicas de amigos que estavam assistindo quando a conexão deles com
+    /// este PC caiu. Quando o mesmo amigo volta a se conectar, recebe a oferta de novo sozinho,
+    /// sem ninguém precisar parar e transmitir outra vez.
+    away: BTreeSet<String>,
 }
 
 struct Incoming {
@@ -277,6 +281,9 @@ struct SState {
     broadcast: Option<Broadcast>,
     incoming: Option<Incoming>,
     notice: Option<String>,
+    /// (v0.4.3) Quem assistia (chave pública do amigo, sid) quando a conexão caiu. Se a mesma
+    /// transmissão chegar de novo pelo mesmo amigo, o player abre sozinho (como em "Voltar").
+    resume_hint: Option<(String, u32)>,
 }
 
 type Listener = Box<dyn Fn(StreamSnapshot) + Send + Sync>;
@@ -417,24 +424,50 @@ impl StreamService {
 
     /// Registra uma sessão autenticada. A transmissão só é possível enquanto o guard existir.
     pub fn register(self: &Arc<Self>, peer: PeerId, route: LinkKind, role: Role, tx: UnboundedSender<Frame>, hub_conn: Option<u64>) -> LinkGuard {
-        let id = self.mutate(|st| {
+        let key = peer.public_key.clone();
+        let (id, rejoin_sid) = self.mutate(|st| {
             let id = st.next_link;
             st.next_link += 1;
             st.links.insert(id, Link { peer, route, role, tx, hub_conn });
-            id
+            // (v0.4.3) Amigo que assistia e perdeu a conexão: volta a ser convidado sozinho.
+            let rejoin = st.broadcast.as_mut().and_then(|b| b.away.remove(&key).then_some(b.sid));
+            (id, rejoin)
         });
+        if let Some(sid) = rejoin_sid {
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = me.invite_inner(sid, id).await;
+            });
+        }
         LinkGuard { svc: self.clone(), id }
     }
 
     fn unregister(&self, id: u64) {
         let stale = self.mutate(|st| {
             let link = st.links.remove(&id)?;
-            if st.incoming.as_ref().map(|i| i.link_id) == Some(id) {
-                st.incoming = None;
-                st.notice = Some(format!("A conexão com {} terminou; a transmissão foi fechada.", link.peer.display()));
+            if let Some(inc) = take_if(&mut st.incoming, |i| i.link_id == id) {
+                if inc.phase == WatchPhase::Left {
+                    st.notice = Some(format!("A conexão com {} terminou; a transmissão foi fechada.", link.peer.display()));
+                } else {
+                    // (v0.4.3) Quem assistia não perde a transmissão: se o amigo ainda estiver
+                    // transmitindo quando a conexão voltar, o player reabre sozinho.
+                    st.resume_hint = Some((link.peer.public_key.clone(), inc.sid));
+                    st.notice = Some(format!(
+                        "A conexão com {} caiu. Se ele ainda estiver transmitindo, a imagem volta sozinha quando a conexão voltar.",
+                        link.peer.display()
+                    ));
+                }
             }
-            // A transmissão continua para os outros amigos.
-            st.broadcast.as_mut().and_then(|b| b.viewers.remove(&id)).and_then(|v| v.conn)
+            // A transmissão continua para os outros amigos. Quem estava assistindo fica
+            // marcado para ser convidado de novo quando reconectar ("away").
+            let viewer = st.broadcast.as_mut().and_then(|b| {
+                let v = b.viewers.remove(&id)?;
+                if v.phase != ViewerPhase::Left {
+                    b.away.insert(link.peer.public_key.clone());
+                }
+                Some(v)
+            });
+            viewer.and_then(|v| v.conn)
         });
         stop_later(stale.into_iter().collect());
     }
@@ -505,6 +538,7 @@ impl StreamService {
                 encoder: None,
                 warning: None,
                 next_gen: 1,
+                away: BTreeSet::new(),
             });
             st.notice = None;
             (sid, media)
@@ -704,7 +738,8 @@ impl StreamService {
                     b.phase = SendPhase::Live;
                     b.encoder = Some((encoder, hardware, width, height));
                 }
-                MediaUpdate::Warning(w) => b.warning = Some(w),
+                // Texto vazio = o problema passou (por exemplo, a captura da tela voltou).
+                MediaUpdate::Warning(w) => b.warning = (!w.is_empty()).then_some(w),
                 MediaUpdate::Failed(_) => {}
             }
         });
@@ -755,6 +790,7 @@ impl StreamService {
                 refuse = Some((link.tx.clone(), "Oferta de transmissão inválida."));
                 return;
             }
+            let key = link.peer.public_key.clone();
             let (rejoin, offer) = match &st.incoming {
                 // Outro amigo está transmitindo para você agora: recusa.
                 Some(cur) if cur.link_id != link_id && cur.phase != WatchPhase::Left => {
@@ -768,6 +804,13 @@ impl StreamService {
                 Some(cur) => (false, cur.offer.wrapping_add(1)),
                 None => (false, 1),
             };
+            // (v0.4.3) Oferta da mesma transmissão e do mesmo amigo que estávamos assistindo antes
+            // de a conexão cair: abre o player sozinho, sem pedir "Assistir" de novo.
+            let resumed = st.resume_hint.as_ref().is_some_and(|(k, s)| *k == key && *s == sid);
+            if resumed {
+                st.resume_hint = None;
+            }
+            let rejoin = rejoin || resumed;
             st.incoming = Some(Incoming { link_id, sid, sdp: Some(sdp), phase: WatchPhase::Offered, rejoin_pending: false, rejoin, offer });
             st.notice = None;
         });
@@ -779,6 +822,10 @@ impl StreamService {
     /// Quem transmite encerrou para todos.
     fn on_stop(&self, link_id: u64, sid: u32, reason: String) {
         self.mutate(|st| {
+            // Quem transmite encerrou de vez: não há mais nada a retomar.
+            if st.resume_hint.as_ref().is_some_and(|(_, s)| *s == sid) {
+                st.resume_hint = None;
+            }
             if st.incoming.as_ref().map(|i| (i.link_id, i.sid)) != Some((link_id, sid)) {
                 return;
             }

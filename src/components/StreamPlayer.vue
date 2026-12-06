@@ -12,7 +12,8 @@ import {
   type StatsCursor,
   type StreamMetrics,
 } from "../composables/streamMetrics";
-import { streamViewerActive } from "../composables/useStream";
+import { streamRetry, streamViewerActive } from "../composables/useStream";
+import { PadSlots } from "../composables/padSlots";
 
 /**
  * `minimized`: o player fica escondido, mas a conexão continua aberta (Esc).
@@ -26,6 +27,12 @@ const INPUT_POLL_MS = 8;
 /** Reenvia o estado mesmo sem mudança: o canal "input" não retransmite pacotes perdidos. */
 const INPUT_HEARTBEAT_MS = 100;
 const GATHER_TIMEOUT_MS = 5000;
+/** (v0.4.3) Reconexões automáticas seguidas antes de pedir ajuda ao usuário. */
+const MAX_AUTO_RETRIES = 5;
+/** Conexão "instável" (disconnected) por mais que isto vira reconexão automática. */
+const DISCONNECTED_GRACE_MS = 6000;
+/** Sem nenhum quadro novo por este tempo (o host reenvia a imagem parada a cada 1 s) = travou. */
+const FROZEN_MS = 8000;
 
 const video = ref<HTMLVideoElement | null>(null);
 const phase = ref<"connecting" | "playing" | "failed">("connecting");
@@ -41,11 +48,16 @@ let input: RTCDataChannel | null = null;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
 let inputTimer: ReturnType<typeof setInterval> | undefined;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
+let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let lastFrames = -1;
+let lastFrameAt = 0;
 let cursor: StatsCursor | null = null;
 let closed = false;
 let seq = 0;
 const lastPacket: (Uint8Array | null)[] = [null, null, null, null];
 const lastSent = [0, 0, 0, 0];
+/** Posição (P1 a P4) de cada manete, estável enquanto ela estiver ligada (v0.4.3). */
+const padSlots = new PadSlots(4);
 
 function errorMessage(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : "Erro desconhecido.";
@@ -74,20 +86,21 @@ function onKey(e: KeyboardEvent): void {
   }
 }
 
-/** Manetes com layout padrão ligadas a este PC, na ordem em que o navegador as numerou (até 4). */
+/** Manetes com layout padrão ligadas a este PC (a posição P1 a P4 é decidida por `padSlots`). */
 function localPads(): Gamepad[] {
   const list: Gamepad[] = [];
   for (const gp of navigator.getGamepads?.() ?? []) {
     if (gp && gp.connected && gp.mapping === "standard") list.push(gp);
   }
-  return list.slice(0, 4);
+  return list;
 }
 
 /** Manda um pacote neutro para cada manete que estava ativa (solta botões e alavancas). */
 function releaseInputs(): void {
   if (input?.readyState !== "open") return;
   for (let i = 0; i < 4; i++) {
-    if (lastPacket[i]) input.send(inputMessage(i, buildPacket(null, seq++)));
+    // Neutro, mas ainda marcado como manete física (senão o PC do amigo mostra "toque").
+    if (lastPacket[i]) input.send(inputMessage(i, buildPacket(null, seq++, true)));
     lastPacket[i] = null;
   }
 }
@@ -95,14 +108,15 @@ function releaseInputs(): void {
 function sendInputs(): void {
   // Minimizado, as manetes não vão para o jogo (o personagem fica parado).
   if (!input || input.readyState !== "open" || props.minimized) return;
-  const list = localPads();
-  pads.value = list.length;
+  const found = localPads();
+  pads.value = found.length;
+  const list = padSlots.assign(found);
   const now = performance.now();
   for (let i = 0; i < 4; i++) {
     const gp = list[i] ?? null;
     // Manete desligada: manda um pacote neutro uma vez para soltar os botões.
     if (!gp && !lastPacket[i]) continue;
-    const packet = buildPacket(gp, seq++);
+    const packet = buildPacket(gp, seq++, true);
     const changed = !samePacket(lastPacket[i], packet);
     if (!changed && now - lastSent[i] < INPUT_HEARTBEAT_MS) continue;
     input.send(inputMessage(i, packet));
@@ -118,6 +132,19 @@ async function updateStats(): Promise<void> {
     const r = readMetrics(report.values() as Iterable<Record<string, unknown> & { type: string; id: string }>, cursor);
     cursor = r.cursor;
     metrics.value = r.metrics;
+    // Imagem congelada com a conexão "viva": o host reenvia o último quadro a cada 1 s mesmo
+    // com a tela parada, então 8 s sem quadro novo é falha de verdade. Reconecta sozinho.
+    if (phase.value === "playing" && !props.minimized) {
+      const frames = r.cursor.framesDecoded;
+      if (frames !== lastFrames) {
+        lastFrames = frames;
+        lastFrameAt = performance.now();
+      } else if (performance.now() - lastFrameAt > FROZEN_MS) {
+        void autoReconnect("A imagem parou de chegar.");
+      }
+    } else {
+      lastFrames = -1;
+    }
   } catch {
     // A conexão pode ter fechado entre uma leitura e outra.
   }
@@ -181,13 +208,25 @@ async function connect(): Promise<void> {
   };
   conn.onconnectionstatechange = () => {
     if (conn.connectionState === "connected") {
+      clearTimeout(disconnectTimer);
       phase.value = "playing";
       message.value = null;
+      streamRetry.count = 0; // voltou: zera as tentativas
+      lastFrames = -1;
     } else if (conn.connectionState === "failed") {
-      phase.value = "failed";
-      message.value = "A conexão com o PC do amigo falhou. Se vocês estão em redes diferentes, pode ser preciso um servidor TURN.";
+      clearTimeout(disconnectTimer);
+      // Primeiro tenta voltar sozinho; só mostra o erro quando as tentativas acabam.
+      void autoReconnect("A conexão caiu.").then((started) => {
+        if (started || closed) return;
+        phase.value = "failed";
+        message.value = "A conexão com o PC do amigo falhou. Se vocês estão em redes diferentes, pode ser preciso um servidor TURN.";
+      });
     } else if (conn.connectionState === "disconnected") {
       message.value = "Conexão instável… tentando recuperar.";
+      clearTimeout(disconnectTimer);
+      disconnectTimer = setTimeout(() => {
+        if (pc === conn && conn.connectionState !== "connected") void autoReconnect("A conexão ficou instável.");
+      }, DISCONNECTED_GRACE_MS);
     }
   };
 
@@ -208,6 +247,7 @@ function setFullscreen(on: boolean): void {
 function cleanup(): void {
   clearInterval(statsTimer);
   clearInterval(inputTimer);
+  clearTimeout(disconnectTimer);
   clearTimeout(hideTimer);
   window.removeEventListener("keydown", onKey);
   // Solta todos os botões antes de fechar.
@@ -223,6 +263,7 @@ function cleanup(): void {
 async function leave(): Promise<void> {
   if (closed) return;
   closed = true;
+  streamRetry.count = 0;
   cleanup();
   try {
     await invoke("stream_viewer_leave", { sid: props.incoming.sid });
@@ -230,6 +271,24 @@ async function leave(): Promise<void> {
     // Já fechada do outro lado.
   }
   emit("left");
+}
+
+/**
+ * (v0.4.3) Reconexão automática: a mesma coisa de "Reconectar", sem o usuário clicar. Limitada a
+ * `MAX_AUTO_RETRIES` seguidas por transmissão, para não ficar em laço se o amigo realmente sumiu.
+ * Devolve `true` se começou a reconectar.
+ */
+async function autoReconnect(why: string): Promise<boolean> {
+  if (closed) return false;
+  if (streamRetry.sid !== props.incoming.sid) {
+    streamRetry.sid = props.incoming.sid;
+    streamRetry.count = 0;
+  }
+  if (streamRetry.count >= MAX_AUTO_RETRIES) return false;
+  streamRetry.count++;
+  message.value = `${why} Reconectando (${streamRetry.count}/${MAX_AUTO_RETRIES})…`;
+  await reconnect();
+  return true;
 }
 
 /** Conexão caiu: pede uma conexão nova a quem transmite. O player novo abre sozinho. */

@@ -135,6 +135,35 @@ fn streamer_stop_closes_the_player_and_session_end_clears_everything() {
     assert!(snap.links.is_empty() && snap.incoming.is_none());
 }
 
+/// (v0.4.3) A conexão com quem transmite cai e volta (LAN instável): se o amigo ainda
+/// transmite a mesma sessão, o player reabre sozinho, sem "Assistir" nem parar e transmitir de novo.
+#[test]
+fn watching_resumes_by_itself_after_the_link_drops_and_returns() {
+    let svc = service();
+    let (a, _ra) = memory_pair();
+    let guard = svc.register(peer("Ana", 'a'), LinkKind::Lan, Role::Guest, a.tx.clone(), None);
+    svc.on_message(guard.id, Msg::StreamOffer { sid: 7, sdp: SDP.into() });
+    svc.viewer_offer(7).unwrap(); // assistindo
+
+    drop(guard); // a sessão caiu
+    let snap = svc.snapshot();
+    assert!(snap.incoming.is_none());
+    assert!(snap.notice.unwrap().contains("volta sozinha"));
+
+    // O mesmo amigo reconecta e a mesma transmissão chega de novo: abre sozinha.
+    let (b, _rb) = memory_pair();
+    let guard = svc.register(peer("Ana", 'a'), LinkKind::Lan, Role::Guest, b.tx.clone(), None);
+    svc.on_message(guard.id, Msg::StreamOffer { sid: 7, sdp: SDP.into() });
+    assert!(svc.snapshot().incoming.unwrap().rejoin, "player abre sozinho");
+
+    // Outro amigo, ou outra transmissão, não herda a retomada.
+    drop(guard);
+    let (c, _rc) = memory_pair();
+    let guard = svc.register(peer("Beto", 'b'), LinkKind::Lan, Role::Guest, c.tx.clone(), None);
+    svc.on_message(guard.id, Msg::StreamOffer { sid: 7, sdp: SDP.into() });
+    assert!(!svc.snapshot().incoming.unwrap().rejoin);
+}
+
 #[test]
 fn dismiss_only_removes_a_stream_we_already_left() {
     let svc = service();

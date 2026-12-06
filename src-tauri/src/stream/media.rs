@@ -66,6 +66,33 @@ pub enum MediaUpdate {
     Failed(String),
 }
 
+/// (v0.4.3) Erros seguidos de captura da tela inteira antes de desistir (100 ms cada, ~60 s).
+#[cfg(windows)]
+const MONITOR_MAX_ERRORS: u32 = 600;
+/// (v0.4.3) Erros seguidos até avisar a interface (~0,5 s).
+#[cfg(windows)]
+const CAPTURE_WARN_AFTER: u32 = 5;
+/// (v0.4.3) Quanto esperar por um primeiro quadro da janela antes de trocar para a tela inteira.
+#[cfg(windows)]
+const NO_FRAME_FALLBACK: Duration = Duration::from_secs(3);
+/// (v0.4.3) Quanto tempo de quadros só pretos até trocar para a tela inteira.
+#[cfg(windows)]
+const BLACK_FALLBACK: Duration = Duration::from_secs(4);
+
+/// (v0.4.3) Roda `f` capturando um possível panic. Em vez de derrubar o app, o panic vira uma
+/// mensagem de erro (e já foi gravado em `logs/pta.log` pelo `crashlog`).
+#[cfg(windows)]
+fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| {
+        let msg = p
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "erro desconhecido".into());
+        format!("Erro interno em {what}: {msg}")
+    })
+}
+
 pub type MediaUpdateFn = Arc<dyn Fn(MediaUpdate) + Send + Sync>;
 
 pub struct MediaPipeline {
@@ -170,7 +197,8 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                 // Codificador atual; `None` depois de avisar a interface do primeiro quadro.
                 let announce = std::cell::RefCell::new(None::<(String, bool, u32, u32)>);
                 let ep = EncoderParams { fps: params.fps, bitrate: params.video_bitrate };
-                let r = encoder_win::run(
+                // Um panic aqui encerra só esta transmissão (com aviso), não o app inteiro.
+                let r = guarded("o codificador de vídeo", || encoder_win::run(
                     ep,
                     frames_rx,
                     fk,
@@ -187,7 +215,8 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                         }
                         let _ = rt.block_on(video.write_sample(&Sample { data: f.data.into(), duration, ..Default::default() }));
                     },
-                );
+                ))
+                .and_then(|r| r);
                 if let Err(e) = r {
                     if !stop.swap(true, Ordering::Relaxed) {
                         up(MediaUpdate::Failed(e));
@@ -202,6 +231,7 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
     let (opened_tx, opened_rx) = std::sync::mpsc::channel::<Result<(), String>>();
     {
         let (stop, up, fk) = (m.stop.clone(), up.clone(), m.force_key.clone());
+        let up2 = up.clone();
         std::thread::Builder::new()
             .name("pta-capture".into())
             .spawn(move || {
@@ -209,6 +239,10 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                 let opened: Result<Box<dyn FrameSource>, String> = match source {
                     CaptureSource::Monitor => MonitorCapturer::new().map(|c| Box::new(c) as Box<dyn FrameSource>),
                     CaptureSource::Window { id } => WindowCapturer::new(id).map(|c| Box::new(c) as Box<dyn FrameSource>),
+                };
+                let window_id = match source {
+                    CaptureSource::Window { id } => Some(id),
+                    CaptureSource::Monitor => None,
                 };
                 let mut cap = match opened {
                     Ok(c) => {
@@ -226,7 +260,17 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                 let mut latest: Option<(Vec<u8>, u32, u32)> = None;
                 let mut fresh = false;
                 let mut last_sent = Instant::now() - min_gap;
-                let mut errors = 0;
+                let mut errors = 0u32;
+                // (v0.4.3) Detecção de "tela preta": jogos em tela cheia exclusiva não
+                // entregam imagem à captura de janela (WGC). Ela abre sem erro, mas
+                // nunca manda quadro, ou manda só quadros pretos, e o receptor vê tela
+                // preta com som. Nesses casos trocamos sozinhos para a captura da tela
+                // inteira, que sempre enxerga o que o Windows mostra no monitor.
+                let mut fell_back = false;
+                let mut black_now = false; // o último quadro recebido era preto
+                let mut watch_since = Instant::now(); // marco zero da espera por imagem útil
+                // Um panic na captura encerra só esta transmissão (com aviso), não o app inteiro.
+                let outcome = guarded("a captura de tela", || {
                 while !stop.load(Ordering::Relaxed) {
                     if cap.closed() {
                         if !stop.swap(true, Ordering::Relaxed) {
@@ -234,18 +278,66 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                         }
                         return;
                     }
+                    if let (Some(id), false) = (window_id, fell_back) {
+                        // Janela minimizada não manda imagem de propósito: não é defeito.
+                        if super::wgc_win::find_window(id).is_some_and(|w| w.minimized) {
+                            watch_since = Instant::now();
+                        }
+                        let no_frames = latest.is_none() && watch_since.elapsed() >= NO_FRAME_FALLBACK;
+                        let only_black = black_now && watch_since.elapsed() >= BLACK_FALLBACK;
+                        if no_frames || only_black {
+                            match MonitorCapturer::new() {
+                                Ok(m) => {
+                                    cap = Box::new(m);
+                                    fell_back = true;
+                                    latest = None;
+                                    fresh = false;
+                                    errors = 0;
+                                    up(MediaUpdate::Warning(
+                                        "Esta janela não entrega imagem (comum em jogos em tela cheia exclusiva). \
+                                         Transmitindo a tela inteira no lugar."
+                                            .into(),
+                                    ));
+                                }
+                                Err(e) => {
+                                    if !stop.swap(true, Ordering::Relaxed) {
+                                        up(MediaUpdate::Failed(format!("A janela não entrega imagem e a tela inteira também falhou: {e}")));
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     let scale = if cap.source_width() > params.max_width { 2 } else { 1 };
                     let wait = min_gap.saturating_sub(last_sent.elapsed()).as_millis().max(1) as u32;
                     match cap.next_frame(wait.min(16), scale, &mut buf) {
                         Ok(Some((w, h))) if w > 0 && h > 0 => {
+                            let black = super::convert::is_black_nv12(&buf, w, h);
+                            // Imagem útil chegou: reinicia a contagem da espera.
+                            if !black {
+                                watch_since = Instant::now();
+                            }
+                            black_now = black;
                             latest = Some((std::mem::take(&mut buf), w, h));
                             fresh = true;
+                            if errors >= CAPTURE_WARN_AFTER {
+                                up(MediaUpdate::Warning(String::new())); // voltou: apaga o aviso
+                            }
                             errors = 0;
                         }
                         Ok(_) => {}
                         Err(e) => {
                             errors += 1;
-                            if errors > 50 || cap.closed() {
+                            // (v0.4.3) A tela inteira tolera até ~60 s de erros: trocar o modo de vídeo
+                            // (jogo abrindo em tela cheia, UAC, bloqueio) derrubava a transmissão
+                            // em 5 s para todos. Uma janela fechada continua encerrando na hora.
+                            let limit = if window_id.is_some() && !fell_back { 50 } else { MONITOR_MAX_ERRORS };
+                            if errors == CAPTURE_WARN_AFTER {
+                                up(MediaUpdate::Warning(
+                                    "A captura da tela foi interrompida (mudança de vídeo ou tela bloqueada). Tentando recuperar…".into(),
+                                ));
+                            }
+                            if errors > limit || cap.closed() {
                                 if !stop.swap(true, Ordering::Relaxed) {
                                     up(MediaUpdate::Failed(e));
                                 }
@@ -272,6 +364,12 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                         }
                     }
                 }
+                });
+                if let Err(e) = outcome {
+                    if !stop.swap(true, Ordering::Relaxed) {
+                        up2(MediaUpdate::Failed(e));
+                    }
+                }
             })
             .map_err(|e| e.to_string())?;
     }
@@ -295,7 +393,7 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
             };
             let mut pacer = AudioPacer::new(Instant::now());
             let mut packet = [0u8; MAX_PACKET];
-            let r = super::audio_win::run(&stop, |pcm| {
+            let r = guarded("o áudio", || super::audio_win::run(&stop, |pcm| {
                 pacer.push(pcm);
                 while let Some(chunk) = pacer.pop(Instant::now()) {
                     if let Ok(n) = enc.encode(&chunk, &mut packet) {
@@ -303,7 +401,8 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                         let _ = rt.block_on(audio.write_sample(&sample));
                     }
                 }
-            });
+            }))
+            .and_then(|r| r);
             if let Err(e) = r {
                 up(MediaUpdate::Warning(format!("Transmitindo sem som: {e}")));
             }

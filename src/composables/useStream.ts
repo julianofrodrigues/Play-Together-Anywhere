@@ -13,6 +13,13 @@ const STREAM_EVENT = "stream-changed";
  */
 export const streamViewerActive = ref(false);
 
+/**
+ * (v0.4.3) Tentativas seguidas de reconexão automática do player. Fica aqui (fora do componente)
+ * porque cada reconexão cria um player novo, que não lembraria do contador. Zera quando a imagem
+ * volta ("connected") ou quando o usuário sai.
+ */
+export const streamRetry = { sid: 0, count: 0 };
+
 function errorMessage(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : "Erro desconhecido.";
 }

@@ -546,6 +546,17 @@ impl Hub {
             let Some(dev) = st.devices.get_mut(&conn) else {
                 return true;
             };
+            // (v0.4.3) Um pacote neutro (nada apertado) sem a flag de manete física
+            // não derruba um aparelho que já era manete física para "toque". Esse
+            // pacote é só o "soltar tudo" de quem perdeu a manete por um instante
+            // (janela sem foco, USB reconectando) e fazia o P1 oscilar entre
+            // "toque" e "física" na tela.
+            let neutral = packet.state == PadState::default();
+            let source = if neutral && !packet.is_physical() && dev.source == InputSource::Gamepad {
+                InputSource::Gamepad
+            } else {
+                source
+            };
             let mut changed = dev.source != source;
             dev.source = source;
             let slot = dev.slot;
@@ -786,6 +797,23 @@ mod tests {
         assert_eq!(dev.source, InputSource::Gamepad);
         assert_eq!(dev.mode, PadKind::Xinput);
         assert!(dev.virtual_pad);
+    }
+
+    #[test]
+    fn neutral_touch_packet_does_not_demote_a_physical_gamepad() {
+        let (hub, _) = hub();
+        let token = hub.start_pairing();
+        let j = join(&hub, Credential::Token(token), "a").0.unwrap();
+        let source = |hub: &Hub| hub.snapshot().slots[0].device.clone().unwrap().source;
+
+        hub.apply_input(j.conn_id, &packet(FLAG_PHYSICAL_GAMEPAD, buttons::A));
+        assert_eq!(source(&hub), InputSource::Gamepad);
+        // "Soltar tudo" sem a flag (manete sumiu por um instante): continua física.
+        hub.apply_input(j.conn_id, &packet(0, 0));
+        assert_eq!(source(&hub), InputSource::Gamepad);
+        // Toque de verdade (algum botão apertado, sem a flag) ainda vira "toque".
+        hub.apply_input(j.conn_id, &packet(0, buttons::B));
+        assert_eq!(source(&hub), InputSource::Touch);
     }
 
     #[test]

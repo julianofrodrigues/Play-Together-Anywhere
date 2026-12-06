@@ -1,5 +1,6 @@
 mod auth;
 mod controllers;
+mod crashlog;
 mod discovery;
 mod friend;
 mod gamepad;
@@ -50,6 +51,8 @@ pub fn run() {
 
             // Pares confiáveis e configuração opcional de rede (TURN) ficam na pasta de dados do app.
             let dir = app.path().app_data_dir()?;
+            // (v0.4.3) Registro de falhas: panics, falhas nativas e fechamento inesperado (veja crashlog.rs).
+            crashlog::install(dir.join("logs"));
             let trust = Arc::new(TrustStore::open(dir.join("trust.json")));
             let net_path = dir.join("network.json");
 
@@ -120,6 +123,12 @@ pub fn run() {
             stream::stream_viewer_dismiss,
             stream::stream_clear_notice,
         ])
-        .run(tauri::generate_context!())
-        .expect("erro ao executar o Play Together Anywhere");
+        .build(tauri::generate_context!())
+        .expect("erro ao montar o Play Together Anywhere")
+        .run(|_app, event| {
+            // Fim normal: apaga a marca de "em execução". Se ela sobrar, o app anterior caiu.
+            if let tauri::RunEvent::Exit = event {
+                crashlog::clean_exit();
+            }
+        });
 }

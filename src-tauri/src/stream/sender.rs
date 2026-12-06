@@ -68,6 +68,8 @@ pub struct InputRouter {
     /// dele continua no mesmo slot, sem ocupar outro.
     existing: Option<u64>,
     pads: Mutex<Vec<PadConn>>,
+    /// Última sequência aplicada de cada manete (descarta pacotes que chegam fora de ordem).
+    last_seq: Mutex<[Option<u16>; MAX_LOCAL_PADS]>,
 }
 
 impl InputRouter {
@@ -80,6 +82,7 @@ impl InputRouter {
             link,
             existing,
             pads: Mutex::new((0..MAX_LOCAL_PADS).map(|_| PadConn::Free).collect()),
+            last_seq: Mutex::new([None; MAX_LOCAL_PADS]),
         }
     }
 
@@ -90,6 +93,13 @@ impl InputRouter {
         }
         let idx = msg[0] as usize;
         let packet = &msg[1..];
+        // (v0.4.3) O canal "input" não garante ordem. Um pacote antigo (alavanca
+        // inclinada) que chega depois de um novo (alavanca solta) deixaria a
+        // alavanca "presa" até o próximo reenvio, o que parecia drift. Pacotes
+        // mais velhos que o último já aplicado são descartados.
+        if self.is_stale(idx, packet) {
+            return;
+        }
         if idx == 0 {
             if let Some(conn) = self.existing {
                 self.hub.apply_input(conn, packet);
@@ -127,6 +137,22 @@ impl InputRouter {
                 }
             }
         }
+    }
+
+    /// `true` se `packet` (16 bytes) é mais velho que o último da manete `idx`.
+    ///
+    /// A sequência é um u16 que dá a volta; a diferença com sinal entre -64 e -1
+    /// conta como "chegou atrasado". Qualquer outra diferença (inclusive um
+    /// salto grande, como depois de reiniciar o contador) é aceita, para nunca
+    /// travar uma manete por engano.
+    fn is_stale(&self, idx: usize, packet: &[u8]) -> bool {
+        let seq = u16::from_le_bytes([packet[14], packet[15]]);
+        let mut last = self.last_seq.lock().unwrap_or_else(|p| p.into_inner());
+        let stale = last[idx].is_some_and(|prev| (-64..0).contains(&(seq.wrapping_sub(prev) as i16)));
+        if !stale {
+            last[idx] = Some(seq);
+        }
+        stale
     }
 
     /// Libera os slots que esta conexão ocupou.
@@ -275,6 +301,30 @@ mod tests {
         assert_eq!(backend.handles()[1].state().buttons, buttons::X);
         r.close();
         assert!(hub.snapshot().slots.iter().all(|s| s.device.is_none()));
+    }
+
+    fn packet_seq(pad: u8, b: u16, seq: u16) -> Vec<u8> {
+        let mut v = vec![pad];
+        v.extend_from_slice(&InputPacket { flags: 1, state: PadState { buttons: b, ..Default::default() }, seq }.encode());
+        v
+    }
+
+    #[test]
+    fn late_packets_do_not_overwrite_newer_ones() {
+        let backend = Arc::new(MockBackend::default());
+        let hub = Arc::new(Hub::new(backend.clone()));
+        let r = InputRouter::new(hub.clone(), "Ana#4821", "k", LinkKind::Lan, None);
+        r.apply(&packet_seq(0, buttons::A, 10));
+        r.apply(&packet_seq(0, 0, 12)); // soltou
+        r.apply(&packet_seq(0, buttons::A, 11)); // pacote velho chegou atrasado
+        assert_eq!(backend.handles()[0].state().buttons, 0);
+        // Salto grande (contador reiniciado do outro lado) não trava a manete.
+        r.apply(&packet_seq(0, buttons::Y, 40000));
+        assert_eq!(backend.handles()[0].state().buttons, buttons::Y);
+        // Volta de 65535 para 1 (a sequência é u16) continua sendo "novo".
+        r.apply(&packet_seq(0, buttons::B, 65535));
+        r.apply(&packet_seq(0, buttons::X, 1));
+        assert_eq!(backend.handles()[0].state().buttons, buttons::X);
     }
 
     #[test]

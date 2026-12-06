@@ -35,6 +35,8 @@ export function useFriend() {
   let timer: ReturnType<typeof setInterval> | undefined;
   let seq = 0;
   let last: Uint8Array | null = null;
+  /** (v0.4.3) Já houve manete física nesta conexão: o "soltar tudo" continua marcado como física. */
+  let hadPad = false;
 
   const active = computed(() => {
     const p = status.value?.phase;
@@ -74,6 +76,7 @@ export function useFriend() {
     clearInterval(timer);
     timer = undefined;
     last = null;
+    hadPad = false;
   }
 
   function startSending(): void {
@@ -84,7 +87,11 @@ export function useFriend() {
         last = null;
         return;
       }
-      const packet = buildPacket(firstPad(), seq++);
+      // Se a manete some por um instante (janela sem foco, cabo USB), o pacote neutro
+      // ainda diz "manete física"; senão o P1 oscilava entre "física" e "toque".
+      const pad = firstPad();
+      if (pad) hadPad = true;
+      const packet = buildPacket(pad, seq++, hadPad);
       if (samePacket(last, packet)) return;
       last = packet;
       void invoke("friend_input", { packet: Array.from(packet) }).catch(() => {});

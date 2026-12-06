@@ -74,9 +74,37 @@ pub fn bgra_to_nv12(src: &[u8], pitch: usize, src_w: u32, src_h: u32, scale: u32
     (w, h)
 }
 
+/// (v0.4.3) `true` se a imagem NV12 é toda preta.
+///
+/// Usado para detectar a captura de janela que "funciona" mas só entrega
+/// quadros pretos (jogo em tela cheia exclusiva). Olha só o plano de luminância
+/// (Y), em ~4 mil pontos espalhados, então custa quase nada. Preto na faixa
+/// limitada é Y = 16; aceita até 20 para tolerar ruído de compressão.
+pub fn is_black_nv12(nv12: &[u8], w: u32, h: u32) -> bool {
+    let n = (w as usize) * (h as usize);
+    if n == 0 || nv12.len() < n {
+        return false;
+    }
+    let step = (n / 4096).max(1);
+    nv12[..n].iter().step_by(step).all(|&y| y <= 20)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn black_detector_flags_only_all_black_frames() {
+        let (w, h) = (64u32, 64u32);
+        let mut img = vec![16u8; (w * h * 3 / 2) as usize];
+        assert!(is_black_nv12(&img, w, h));
+        // Um pixel claro em todo ponto amostrado (step = 1 aqui) tira o "preto".
+        img[100] = 120;
+        assert!(!is_black_nv12(&img, w, h));
+        // Buffer menor que o plano Y ou vazio nunca conta como preto.
+        assert!(!is_black_nv12(&img[..10], w, h));
+        assert!(!is_black_nv12(&img, 0, 0));
+    }
 
     fn solid(w: u32, h: u32, pitch: usize, bgra: [u8; 4]) -> Vec<u8> {
         let mut v = vec![0u8; pitch * h as usize];
