@@ -1,0 +1,313 @@
+use std::time::Duration;
+
+use super::*;
+use crate::gamepad::MockBackend;
+use crate::transport::{memory_pair, Channel};
+
+fn peer(nick: &str, key_byte: char) -> PeerId {
+    PeerId { nick: nick.into(), tag: "4821".into(), public_key: key_byte.to_string().repeat(64) }
+}
+
+fn service() -> Arc<StreamService> {
+    let svc = StreamService::new(Arc::new(Hub::new(Arc::new(MockBackend::default()))), None);
+    svc.offline_mode();
+    svc
+}
+
+fn next_msg(ch: &mut Channel) -> Msg {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    rt.block_on(async {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), ch.rx.recv()).await.expect("mensagem a tempo") {
+                Some(Frame::Text(t)) => return serde_json::from_str(&t).unwrap(),
+                Some(Frame::Binary(_)) => continue,
+                None => panic!("canal fechado"),
+            }
+        }
+    })
+}
+
+const SDP: &str = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n";
+
+// ---------------------------------------------------------------------------
+// Quem assiste
+// ---------------------------------------------------------------------------
+
+#[test]
+fn offer_from_an_authorized_peer_can_be_watched_left_and_rejoined() {
+    let svc = service();
+    let (local, mut remote) = memory_pair();
+    let guard = svc.register(peer("Ana", 'a'), LinkKind::Lan, Role::Guest, local.tx.clone(), None);
+
+    assert!(svc.on_message(guard.id, Msg::StreamOffer { sid: 7, sdp: SDP.into() }));
+    let inc = svc.snapshot().incoming.expect("aviso de transmissão");
+    assert_eq!((inc.sid, inc.peer.as_str(), inc.phase, inc.rejoin), (7, "Ana#4821", WatchPhase::Offered, false));
+
+    let offer = svc.viewer_offer(7).unwrap();
+    assert_eq!(offer.sdp, SDP);
+    assert!(offer.ice_servers.is_empty(), "sem STUN no modo de teste");
+    assert_eq!(svc.snapshot().incoming.unwrap().phase, WatchPhase::Watching);
+    svc.viewer_answer(7, SDP).unwrap();
+    assert_eq!(next_msg(&mut remote), Msg::StreamAnswer { sid: 7, sdp: SDP.into() });
+    // A oferta vale para uma conexão só.
+    assert!(svc.viewer_offer(7).is_err());
+
+    // Sair por engano: a transmissão continua disponível.
+    svc.viewer_leave(7, None);
+    assert_eq!(next_msg(&mut remote), Msg::StreamLeave { sid: 7, reason: String::new() });
+    assert_eq!(svc.snapshot().incoming.unwrap().phase, WatchPhase::Left);
+
+    // Voltar: pede uma oferta nova, e ela chega marcada para abrir sozinha.
+    svc.viewer_rejoin(7).unwrap();
+    assert_eq!(next_msg(&mut remote), Msg::StreamJoin { sid: 7 });
+    svc.on_message(guard.id, Msg::StreamOffer { sid: 7, sdp: SDP.into() });
+    let inc = svc.snapshot().incoming.unwrap();
+    assert_eq!((inc.phase, inc.rejoin, inc.offer), (WatchPhase::Offered, true, 2));
+    assert_eq!(svc.viewer_offer(7).unwrap().sdp, SDP);
+}
+
+#[test]
+fn invalid_offers_and_unknown_sessions_are_refused() {
+    let svc = service();
+    let (local, mut remote) = memory_pair();
+    let guard = svc.register(peer("Ana", 'a'), LinkKind::Internet, Role::Host, local.tx.clone(), None);
+
+    // Sessão que não existe (par não autorizado): ignorada.
+    svc.on_message(999, Msg::StreamOffer { sid: 1, sdp: SDP.into() });
+    assert!(svc.snapshot().incoming.is_none());
+
+    // SDP fora do formato ou grande demais.
+    svc.on_message(guard.id, Msg::StreamOffer { sid: 2, sdp: "oi".into() });
+    assert!(svc.snapshot().incoming.is_none());
+    assert!(matches!(next_msg(&mut remote), Msg::StreamLeave { sid: 2, .. }));
+    // SDP acima de 64 KB: reconhecida como oferta, mas recusada.
+    let huge = format!("{SDP}{}", "a".repeat(MAX_SDP));
+    assert!(svc.on_text(guard.id, &serde_json::to_string(&Msg::StreamOffer { sid: 3, sdp: huge }).unwrap()));
+    assert!(svc.snapshot().incoming.is_none());
+    assert!(matches!(next_msg(&mut remote), Msg::StreamLeave { sid: 3, .. }));
+    // Texto muito maior que isso nem chega a ser lido.
+    let giant = format!("{SDP}{}", "a".repeat(MAX_SDP * 2));
+    assert!(!svc.on_text(guard.id, &serde_json::to_string(&Msg::StreamOffer { sid: 4, sdp: giant }).unwrap()));
+    assert!(svc.snapshot().incoming.is_none());
+
+    // Texto que não é de transmissão segue para o resto da sessão.
+    assert!(!svc.on_text(guard.id, r#"{"type":"slot","slot":2}"#));
+    assert!(svc.viewer_offer(42).is_err());
+    assert!(svc.viewer_answer(42, SDP).is_err());
+    assert!(svc.viewer_rejoin(42).is_err());
+}
+
+#[test]
+fn a_second_streamer_is_told_we_are_busy_unless_we_left() {
+    let svc = service();
+    let (a, _ra) = memory_pair();
+    let (b, mut rb) = memory_pair();
+    let ga = svc.register(peer("Ana", 'a'), LinkKind::Lan, Role::Host, a.tx.clone(), None);
+    let gb = svc.register(peer("Beto", 'b'), LinkKind::Lan, Role::Host, b.tx.clone(), None);
+    svc.on_message(ga.id, Msg::StreamOffer { sid: 1, sdp: SDP.into() });
+    svc.on_message(gb.id, Msg::StreamOffer { sid: 5, sdp: SDP.into() });
+    assert_eq!(svc.snapshot().incoming.unwrap().peer, "Ana#4821");
+    assert!(matches!(next_msg(&mut rb), Msg::StreamLeave { sid: 5, .. }));
+
+    // Depois de sair da transmissão da Ana, a do Beto pode entrar.
+    svc.viewer_leave(1, None);
+    svc.on_message(gb.id, Msg::StreamOffer { sid: 5, sdp: SDP.into() });
+    assert_eq!(svc.snapshot().incoming.unwrap().peer, "Beto#4821");
+}
+
+#[test]
+fn streamer_stop_closes_the_player_and_session_end_clears_everything() {
+    let svc = service();
+    let (a, _ra) = memory_pair();
+    let guard = svc.register(peer("Ana", 'a'), LinkKind::Lan, Role::Guest, a.tx.clone(), None);
+    svc.on_message(guard.id, Msg::StreamOffer { sid: 3, sdp: SDP.into() });
+    // Um stop com outro sid não fecha nada.
+    svc.on_message(guard.id, Msg::StreamStop { sid: 4, reason: String::new() });
+    assert!(svc.snapshot().incoming.is_some());
+    svc.on_message(guard.id, Msg::StreamStop { sid: 3, reason: String::new() });
+    let snap = svc.snapshot();
+    assert!(snap.incoming.is_none());
+    assert_eq!(snap.notice.as_deref(), Some("Ana#4821 encerrou a transmissão."));
+
+    svc.on_message(guard.id, Msg::StreamOffer { sid: 8, sdp: SDP.into() });
+    drop(guard);
+    let snap = svc.snapshot();
+    assert!(snap.links.is_empty() && snap.incoming.is_none());
+}
+
+#[test]
+fn dismiss_only_removes_a_stream_we_already_left() {
+    let svc = service();
+    let (a, _ra) = memory_pair();
+    let guard = svc.register(peer("Ana", 'a'), LinkKind::Lan, Role::Guest, a.tx.clone(), None);
+    svc.on_message(guard.id, Msg::StreamOffer { sid: 3, sdp: SDP.into() });
+    svc.viewer_dismiss(3);
+    assert!(svc.snapshot().incoming.is_some());
+    svc.viewer_leave(3, Some("recusou".into()));
+    svc.viewer_dismiss(3);
+    assert!(svc.snapshot().incoming.is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Quem transmite (sem captura: só as regras)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn start_needs_friends_and_join_is_refused_without_a_broadcast() {
+    let svc = service();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    assert!(rt.block_on(svc.start(CaptureSource::Monitor, vec![])).is_err());
+    assert!(rt.block_on(svc.start(CaptureSource::Monitor, vec![42])).is_err());
+    assert!(rt.block_on(svc.invite(1)).is_err());
+    assert!(svc.snapshot().outgoing.is_none());
+
+    // Pedido para voltar a uma transmissão que não existe: o amigo é avisado.
+    let (a, mut ra) = memory_pair();
+    let guard = svc.register(peer("Ana", 'a'), LinkKind::Lan, Role::Host, a.tx.clone(), None);
+    svc.on_message(guard.id, Msg::StreamJoin { sid: 9 });
+    assert!(matches!(next_msg(&mut ra), Msg::StreamStop { sid: 9, .. }));
+}
+
+/// Ponta a ponta no mesmo PC, com **dois** amigos assistindo a mesma
+/// transmissão: captura real (tela inteira, DXGI), H.264 pela GPU (ou
+/// software), áudio WASAPI + Opus e WebRTC até dois receptores webrtc-rs. Cada
+/// um devolve uma manete pelo canal "input" e ocupa o próprio slot.
+///
+/// Precisa de uma sessão de desktop com monitor (não roda em CI sem tela):
+/// `cargo test stream::tests::end_to_end -- --ignored --nocapture`
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn end_to_end_two_viewers_watch_the_same_stream() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use webrtc::api::interceptor_registry::register_default_interceptors;
+    use webrtc::api::media_engine::MediaEngine;
+    use webrtc::api::APIBuilder;
+    use webrtc::data_channel::RTCDataChannel;
+    use webrtc::interceptor::registry::Registry;
+    use webrtc::peer_connection::configuration::RTCConfiguration;
+    use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+    use webrtc::peer_connection::RTCPeerConnection;
+    use webrtc::rtp_transceiver::rtp_receiver::RTCRtpReceiver;
+    use webrtc::track::track_remote::TrackRemote;
+
+    use crate::protocol::{buttons, InputPacket, PadState};
+
+    struct Receiver {
+        pc: Arc<RTCPeerConnection>,
+        video: Arc<AtomicUsize>,
+        audio: Arc<AtomicUsize>,
+        dc: Arc<RTCDataChannel>,
+    }
+
+    async fn receiver(offer: &str, conn: &ViewerConn) -> Receiver {
+        let mut media = MediaEngine::default();
+        media.register_default_codecs().unwrap();
+        let reg = register_default_interceptors(Registry::new(), &mut media).unwrap();
+        let api = APIBuilder::new().with_media_engine(media).with_interceptor_registry(reg).build();
+        let pc = Arc::new(api.new_peer_connection(RTCConfiguration::default()).await.unwrap());
+        let (video, audio) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (vb, ap) = (video.clone(), audio.clone());
+        pc.on_track(Box::new(move |track: Arc<TrackRemote>, _: Arc<RTCRtpReceiver>, _| {
+            let (vb, ap) = (vb.clone(), ap.clone());
+            tokio::spawn(async move {
+                let is_video = track.codec().capability.mime_type.to_lowercase().contains("h264");
+                while let Ok((pkt, _)) = track.read_rtp().await {
+                    if is_video {
+                        vb.fetch_add(pkt.payload.len(), Ordering::Relaxed);
+                    } else {
+                        ap.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+            Box::pin(async {})
+        }));
+        let (dc_tx, mut dc_rx) = tokio::sync::mpsc::unbounded_channel::<Arc<RTCDataChannel>>();
+        pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
+            let tx = dc_tx.clone();
+            let d = dc.clone();
+            dc.on_open(Box::new(move || {
+                let _ = tx.send(d.clone());
+                Box::pin(async {})
+            }));
+            Box::pin(async {})
+        }));
+        pc.set_remote_description(RTCSessionDescription::offer(offer.to_owned()).unwrap()).await.unwrap();
+        let answer = pc.create_answer(None).await.unwrap();
+        let mut done = pc.gathering_complete_promise().await;
+        pc.set_local_description(answer).await.unwrap();
+        let _ = done.recv().await;
+        conn.accept_answer(&pc.local_description().await.unwrap().sdp).await.unwrap();
+        let dc = tokio::time::timeout(Duration::from_secs(15), dc_rx.recv()).await.expect("canal input abriu").unwrap();
+        assert_eq!(dc.label(), sender::INPUT_LABEL);
+        Receiver { pc, video, audio, dc }
+    }
+
+    let backend = Arc::new(MockBackend::default());
+    let hub = Arc::new(Hub::new(backend.clone()));
+    let cfg = NetConfig { stun_servers: vec![], turn_servers: vec![] };
+    let media = MediaPipeline::new(SendParams::for_route(LinkKind::Lan));
+    let updates = Arc::new(Mutex::new(Vec::<MediaUpdate>::new()));
+    let log = updates.clone();
+    let m = media.clone();
+    let rt = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || m.start(CaptureSource::Monitor, rt, Arc::new(move |u| log.lock().unwrap().push(u))))
+        .await
+        .unwrap()
+        .expect("captura abriu");
+
+    let ana = ViewerConn::new(&cfg, &media, InputRouter::new(hub.clone(), "Ana#4821", &"a".repeat(64), LinkKind::Lan, None), Arc::new(|_| {}))
+        .await
+        .unwrap();
+    let beto = ViewerConn::new(&cfg, &media, InputRouter::new(hub.clone(), "Beto#1111", &"b".repeat(64), LinkKind::Lan, None), Arc::new(|_| {}))
+        .await
+        .unwrap();
+    assert!(ana.offer.contains("H264") && ana.offer.contains("opus"), "{}", ana.offer);
+    let ra = receiver(&ana.offer.clone(), &ana).await;
+    let rb = receiver(&beto.offer.clone(), &beto).await;
+
+    let msg = |b: u16| {
+        let mut v = vec![0u8];
+        v.extend_from_slice(&InputPacket { flags: 1, state: PadState { buttons: b, ..Default::default() }, seq: 1 }.encode());
+        bytes::Bytes::from(v)
+    };
+    let enough = |r: &Receiver| r.video.load(Ordering::Relaxed) > 10_000 && r.audio.load(Ordering::Relaxed) > 20;
+    let live = || updates.lock().unwrap().iter().any(|u| matches!(u, MediaUpdate::Live { .. }));
+    let started = tokio::time::Instant::now();
+    let deadline = started + Duration::from_secs(25);
+    while tokio::time::Instant::now() < deadline {
+        let _ = ra.dc.send(&msg(buttons::A)).await;
+        let _ = rb.dc.send(&msg(buttons::B)).await;
+        // Espera tudo: o aviso "ao vivo", imagem e som nos dois e as duas manetes.
+        if live() && enough(&ra) && enough(&rb) && backend.handles().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("tudo chegou em {:?}", started.elapsed());
+    let log = updates.lock().unwrap().clone();
+    println!("eventos da captura: {log:?}");
+    for (name, r) in [("Ana", &ra), ("Beto", &rb)] {
+        println!("{name}: vídeo {} bytes, áudio {} pacotes", r.video.load(Ordering::Relaxed), r.audio.load(Ordering::Relaxed));
+    }
+    assert!(!log.iter().any(|u| matches!(u, MediaUpdate::Failed(_))), "{log:?}");
+    assert!(log.iter().any(|u| matches!(u, MediaUpdate::Live { .. })), "{log:?}");
+    assert!(enough(&ra), "vídeo/áudio não chegou para a Ana");
+    assert!(enough(&rb), "vídeo/áudio não chegou para o Beto");
+    let mut pressed: Vec<u16> = backend.handles().iter().map(|h| h.state().buttons).collect();
+    pressed.sort_unstable();
+    assert_eq!(pressed, [buttons::A, buttons::B], "cada amigo controla o próprio slot");
+
+    // A Ana sai; o Beto continua recebendo.
+    ana.stop().await;
+    let _ = ra.pc.close().await;
+    let before = rb.video.load(Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(rb.video.load(Ordering::Relaxed) > before, "o Beto parou de receber quando a Ana saiu");
+    assert_eq!(hub.snapshot().slots.iter().filter(|s| s.device.is_some()).count(), 1);
+
+    beto.stop().await;
+    media.stop();
+    let _ = rb.pc.close().await;
+    assert!(hub.snapshot().slots.iter().all(|s| s.device.is_none()));
+}

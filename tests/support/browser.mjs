@@ -37,6 +37,39 @@ function findBrowser() {
   return candidates.find((c) => c && fs.existsSync(c)) || null;
 }
 
+/**
+ * Espera a porta de depuração e a aba inicial, e abre o WebSocket dela.
+ * A aba pode demorar a aparecer na lista logo depois de o navegador abrir.
+ */
+async function connectToPage(profile) {
+  const portFile = path.join(profile, "DevToolsActivePort");
+  let port;
+  for (let i = 0; i < 100 && !port; i++) {
+    await sleep(100);
+    if (fs.existsSync(portFile)) port = Number(fs.readFileSync(portFile, "utf8").split("\n")[0]);
+  }
+  if (!port) throw new Error("O navegador não abriu a porta de depuração.");
+
+  let page;
+  for (let i = 0; i < 50 && !page; i++) {
+    try {
+      const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+      page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+    } catch {
+      /* ainda subindo */
+    }
+    if (!page) await sleep(100);
+  }
+  if (!page) throw new Error("O navegador não mostrou nenhuma aba.");
+
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.onopen = resolve;
+    socket.onerror = () => reject(new Error("Falha ao conectar no DevTools da aba."));
+  });
+  return socket;
+}
+
 /** Abre o navegador e devolve uma sessão CDP ligada a uma aba. */
 export async function launchBrowser() {
   if (typeof WebSocket !== "function") {
@@ -57,24 +90,14 @@ export async function launchBrowser() {
     "about:blank",
   ], { stdio: "ignore" });
 
-  // O navegador escreve a porta escolhida em DevToolsActivePort.
-  const portFile = path.join(profile, "DevToolsActivePort");
-  let port;
-  for (let i = 0; i < 100 && !port; i++) {
-    await sleep(100);
-    if (fs.existsSync(portFile)) port = Number(fs.readFileSync(portFile, "utf8").split("\n")[0]);
-  }
-  if (!port) {
+  let socket;
+  try {
+    socket = await connectToPage(profile);
+  } catch (e) {
+    // Sem isto, o Chrome fica vivo e o `node --test` nunca termina.
     proc.kill();
-    throw new Error("O navegador não abriu a porta de depuração.");
+    throw e;
   }
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-  const page = targets.find((t) => t.type === "page");
-  const socket = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-  });
 
   let nextId = 0;
   const pending = new Map();
@@ -123,7 +146,12 @@ export async function launchBrowser() {
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 
-  await call("Page.enable");
-  await call("Runtime.enable");
+  try {
+    await call("Page.enable");
+    await call("Runtime.enable");
+  } catch (e) {
+    await close();
+    throw e;
+  }
   return { call, evaluate, close };
 }

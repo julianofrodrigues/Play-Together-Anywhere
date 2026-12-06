@@ -1,0 +1,329 @@
+//! Conexão WebRTC com **um** amigo que assiste.
+//!
+//! Cada amigo tem a sua conexão, com as trilhas de vídeo e áudio
+//! compartilhadas da transmissão (`media.rs`) e um canal de dados "input" que
+//! traz de volta as manetes dele.
+//!
+//! O canal "input" é não confiável e sem ordem (sem retransmissão): um pacote
+//! de controle perdido é logo substituído pelo próximo, e assim um pacote
+//! atrasado nunca segura os seguintes. Cada mensagem tem 17 bytes: o número da
+//! manete local de quem assiste (0 a 3) e o pacote de 16 bytes de
+//! `protocol.rs`.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use webrtc::api::interceptor_registry::register_default_interceptors;
+use webrtc::api::media_engine::MediaEngine;
+use webrtc::api::setting_engine::SettingEngine;
+use webrtc::api::APIBuilder;
+use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
+use webrtc::data_channel::data_channel_message::DataChannelMessage;
+use webrtc::ice::mdns::MulticastDnsMode;
+use webrtc::interceptor::registry::Registry;
+use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
+use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use webrtc::track::track_local::TrackLocal;
+
+use super::media::MediaPipeline;
+use crate::controllers::{Credential, Hub, JoinRequest, LinkKind, ServerMsg};
+use crate::gamepad::PadKind;
+use crate::protocol::PACKET_LEN;
+use crate::rtc::NetConfig;
+
+pub const INPUT_LABEL: &str = "input";
+pub const MAX_LOCAL_PADS: usize = 4;
+const GATHER_TIMEOUT: Duration = Duration::from_secs(6);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewerEvent {
+    /// A imagem começou a chegar ao amigo.
+    Connected,
+    /// A conexão caiu (rede, firewall).
+    Failed,
+    Closed,
+}
+
+pub type ViewerEventFn = Arc<dyn Fn(ViewerEvent) + Send + Sync>;
+
+enum PadConn {
+    Free,
+    Joined(u64, UnboundedReceiver<ServerMsg>),
+    /// O dono do PC desconectou esta manete: não entra de novo nesta conexão.
+    Kicked,
+}
+
+/// Leva as manetes de quem assiste para os controles virtuais deste PC.
+pub struct InputRouter {
+    hub: Arc<Hub>,
+    name: String,
+    client_prefix: String,
+    link: LinkKind,
+    /// Se quem assiste já é um jogador desta sala (amigo conectado), a manete 1
+    /// dele continua no mesmo slot, sem ocupar outro.
+    existing: Option<u64>,
+    pads: Mutex<Vec<PadConn>>,
+}
+
+impl InputRouter {
+    pub fn new(hub: Arc<Hub>, viewer_name: &str, viewer_key: &str, link: LinkKind, existing: Option<u64>) -> Self {
+        let key: String = viewer_key.chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+        Self {
+            hub,
+            name: viewer_name.to_owned(),
+            client_prefix: format!("stream-{key}"),
+            link,
+            existing,
+            pads: Mutex::new((0..MAX_LOCAL_PADS).map(|_| PadConn::Free).collect()),
+        }
+    }
+
+    /// Aplica uma mensagem do canal "input". Mensagens fora do formato são ignoradas.
+    pub fn apply(&self, msg: &[u8]) {
+        if msg.len() != PACKET_LEN + 1 || msg[0] as usize >= MAX_LOCAL_PADS {
+            return;
+        }
+        let idx = msg[0] as usize;
+        let packet = &msg[1..];
+        if idx == 0 {
+            if let Some(conn) = self.existing {
+                self.hub.apply_input(conn, packet);
+                return;
+            }
+        }
+        let mut pads = self.pads.lock().unwrap_or_else(|p| p.into_inner());
+        if let PadConn::Joined(_, rx) = &mut pads[idx] {
+            while let Ok(m) = rx.try_recv() {
+                if matches!(m, ServerMsg::Kicked { .. }) {
+                    pads[idx] = PadConn::Kicked;
+                    return;
+                }
+            }
+        }
+        match &pads[idx] {
+            PadConn::Joined(conn, _) => {
+                self.hub.apply_input(*conn, packet);
+            }
+            PadConn::Kicked => {}
+            PadConn::Free => {
+                let (tx, rx) = unbounded_channel();
+                let name = if idx == 0 { self.name.clone() } else { format!("{} ({})", self.name, idx + 1) };
+                let req = JoinRequest {
+                    credential: Credential::Approved,
+                    client_id: format!("{}-{idx}", self.client_prefix),
+                    name,
+                    mode: PadKind::Xinput,
+                    link: self.link,
+                };
+                // Sala cheia: a manete fica sem slot (o pacote é descartado).
+                if let Ok(j) = self.hub.join(req, tx) {
+                    self.hub.apply_input(j.conn_id, packet);
+                    pads[idx] = PadConn::Joined(j.conn_id, rx);
+                }
+            }
+        }
+    }
+
+    /// Libera os slots que esta conexão ocupou.
+    pub fn close(&self) {
+        let mut pads = self.pads.lock().unwrap_or_else(|p| p.into_inner());
+        for p in pads.iter_mut() {
+            if let PadConn::Joined(conn, _) = p {
+                self.hub.leave(*conn);
+            }
+            *p = PadConn::Free;
+        }
+    }
+}
+
+fn rtc_err(e: webrtc::Error) -> String {
+    format!("Falha na transmissão: {e}")
+}
+
+pub struct ViewerConn {
+    pc: Arc<RTCPeerConnection>,
+    pub offer: String,
+    inputs: Arc<InputRouter>,
+}
+
+impl ViewerConn {
+    pub async fn new(cfg: &NetConfig, media: &Arc<MediaPipeline>, inputs: InputRouter, on_event: ViewerEventFn) -> Result<Self, String> {
+        let mut engine = MediaEngine::default();
+        engine.register_default_codecs().map_err(rtc_err)?;
+        let registry = register_default_interceptors(Registry::new(), &mut engine).map_err(rtc_err)?;
+        let mut settings = SettingEngine::default();
+        // O WebView2 esconde o IP local atrás de um nome ".local" (mDNS); isto permite resolvê-lo.
+        settings.set_ice_multicast_dns_mode(MulticastDnsMode::QueryOnly);
+        let api = APIBuilder::new()
+            .with_media_engine(engine)
+            .with_interceptor_registry(registry)
+            .with_setting_engine(settings)
+            .build();
+        let config = RTCConfiguration { ice_servers: cfg.ice_servers(), ..Default::default() };
+        let pc = Arc::new(api.new_peer_connection(config).await.map_err(rtc_err)?);
+
+        // As mesmas trilhas vão para todos os amigos.
+        let video_sender = pc.add_track(media.video.clone() as Arc<dyn TrackLocal + Send + Sync>).await.map_err(rtc_err)?;
+        let audio_sender = pc.add_track(media.audio.clone() as Arc<dyn TrackLocal + Send + Sync>).await.map_err(rtc_err)?;
+
+        // Pedido de quadro-chave do receptor (perda de pacote, entrada no meio do fluxo).
+        let m = media.clone();
+        tokio::spawn(async move {
+            while let Ok((packets, _)) = video_sender.read_rtcp().await {
+                for p in packets {
+                    let any = p.as_any();
+                    if any.is::<PictureLossIndication>() || any.is::<FullIntraRequest>() {
+                        m.request_keyframe();
+                    }
+                }
+            }
+        });
+        // O RTCP do áudio também precisa ser lido para os interceptadores funcionarem.
+        tokio::spawn(async move { while audio_sender.read_rtcp().await.is_ok() {} });
+
+        let inputs = Arc::new(inputs);
+        let dc = pc
+            .create_data_channel(
+                INPUT_LABEL,
+                Some(RTCDataChannelInit { ordered: Some(false), max_retransmits: Some(0), ..Default::default() }),
+            )
+            .await
+            .map_err(rtc_err)?;
+        let router = inputs.clone();
+        dc.on_message(Box::new(move |m: DataChannelMessage| {
+            if !m.is_string {
+                router.apply(&m.data);
+            }
+            Box::pin(async {})
+        }));
+
+        let m = media.clone();
+        pc.on_peer_connection_state_change(Box::new(move |s: RTCPeerConnectionState| {
+            match s {
+                RTCPeerConnectionState::Connected => {
+                    // Quem acabou de entrar precisa de um quadro-chave para começar a decodificar.
+                    m.request_keyframe();
+                    on_event(ViewerEvent::Connected);
+                }
+                RTCPeerConnectionState::Failed => on_event(ViewerEvent::Failed),
+                RTCPeerConnectionState::Closed => on_event(ViewerEvent::Closed),
+                _ => {}
+            }
+            Box::pin(async {})
+        }));
+
+        let offer = pc.create_offer(None).await.map_err(rtc_err)?;
+        let mut gathered = pc.gathering_complete_promise().await;
+        pc.set_local_description(offer).await.map_err(rtc_err)?;
+        let _ = tokio::time::timeout(GATHER_TIMEOUT, gathered.recv()).await;
+        let offer = pc.local_description().await.map(|d| d.sdp).ok_or("Falha ao preparar a transmissão.")?;
+        Ok(Self { pc, offer, inputs })
+    }
+
+    pub async fn accept_answer(&self, sdp: &str) -> Result<(), String> {
+        let answer = RTCSessionDescription::answer(sdp.to_owned()).map_err(|_| "Resposta de transmissão inválida.".to_string())?;
+        self.pc.set_remote_description(answer).await.map_err(rtc_err)
+    }
+
+    /// Fecha a conexão e libera os slots das manetes deste amigo.
+    pub async fn stop(&self) {
+        self.inputs.close();
+        let _ = self.pc.close().await;
+    }
+}
+
+impl Drop for ViewerConn {
+    fn drop(&mut self) {
+        self.inputs.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamepad::MockBackend;
+    use crate::protocol::{buttons, InputPacket, PadState};
+
+    /// Nomes nos slots ocupados, em ordem alfabética (a ordem dos slots é do hub).
+    fn names(hub: &Hub) -> Vec<String> {
+        let mut v: Vec<_> = hub.snapshot().slots.iter().filter_map(|s| s.device.as_ref().map(|d| d.name.clone())).collect();
+        v.sort();
+        v
+    }
+
+    fn packet(pad: u8, b: u16) -> Vec<u8> {
+        let mut v = vec![pad];
+        v.extend_from_slice(&InputPacket { flags: 1, state: PadState { buttons: b, ..Default::default() }, seq: 0 }.encode());
+        v
+    }
+
+    #[test]
+    fn each_local_pad_gets_its_own_slot_and_leaves_on_close() {
+        let backend = Arc::new(MockBackend::default());
+        let hub = Arc::new(Hub::new(backend.clone()));
+        let r = InputRouter::new(hub.clone(), "Ana#4821", &"ab".repeat(32), LinkKind::Lan, None);
+        r.apply(&packet(0, buttons::A));
+        r.apply(&packet(1, buttons::B));
+        r.apply(&packet(1, buttons::X));
+        assert_eq!(names(&hub), ["Ana#4821", "Ana#4821 (2)"]);
+        assert_eq!(backend.handles()[0].state().buttons, buttons::A);
+        assert_eq!(backend.handles()[1].state().buttons, buttons::X);
+        r.close();
+        assert!(hub.snapshot().slots.iter().all(|s| s.device.is_none()));
+    }
+
+    #[test]
+    fn two_viewers_get_separate_slots() {
+        let backend = Arc::new(MockBackend::default());
+        let hub = Arc::new(Hub::new(backend.clone()));
+        let ana = InputRouter::new(hub.clone(), "Ana#4821", &"a".repeat(64), LinkKind::Lan, None);
+        let beto = InputRouter::new(hub.clone(), "Beto#1111", &"b".repeat(64), LinkKind::Internet, None);
+        ana.apply(&packet(0, buttons::A));
+        beto.apply(&packet(0, buttons::B));
+        assert_eq!(names(&hub), ["Ana#4821", "Beto#1111"]);
+        // Um sai; o outro continua jogando.
+        ana.close();
+        beto.apply(&packet(0, buttons::Y));
+        assert_eq!(hub.snapshot().slots.iter().filter(|s| s.device.is_some()).count(), 1);
+        assert_eq!(backend.handles()[1].state().buttons, buttons::Y);
+    }
+
+    #[test]
+    fn malformed_messages_are_ignored() {
+        let hub = Arc::new(Hub::new(Arc::new(MockBackend::default())));
+        let r = InputRouter::new(hub.clone(), "Ana#4821", "k", LinkKind::Internet, None);
+        // Tamanho errado e número de manete fora de 0 a 3: nenhum slot é ocupado.
+        r.apply(&[0u8; 16]);
+        r.apply(&[0u8; 18]);
+        r.apply(&packet(4, buttons::A));
+        assert!(hub.snapshot().slots.iter().all(|s| s.device.is_none()));
+    }
+
+    #[test]
+    fn friend_already_in_the_room_keeps_his_slot() {
+        let backend = Arc::new(MockBackend::default());
+        let hub = Arc::new(Hub::new(backend.clone()));
+        let (tx, _rx) = unbounded_channel();
+        let joined = hub
+            .join(
+                JoinRequest {
+                    credential: Credential::Approved,
+                    client_id: "peer-x".into(),
+                    name: "Ana#4821".into(),
+                    mode: PadKind::Xinput,
+                    link: LinkKind::Lan,
+                },
+                tx,
+            )
+            .unwrap();
+        let r = InputRouter::new(hub.clone(), "Ana#4821", "k", LinkKind::Lan, Some(joined.conn_id));
+        r.apply(&packet(0, buttons::Y));
+        assert_eq!(hub.snapshot().slots.iter().filter(|s| s.device.is_some()).count(), 1);
+        assert_eq!(backend.handles()[0].state().buttons, buttons::Y);
+    }
+}

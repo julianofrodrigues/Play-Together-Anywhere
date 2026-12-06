@@ -42,6 +42,22 @@
       </div>
     </section>
 
+    <!-- Calibração da manete física: um passo por botão da tela -->
+    <section id="calibration" class="screen" hidden>
+      <div class="card">
+        <h1>Calibrar manete</h1>
+        <p class="muted">Solte todos os botões e analógicos antes de começar. Nada é enviado ao jogo durante a calibração.</p>
+        <p id="cal-step" class="cal-step" aria-live="polite"></p>
+        <p id="cal-progress" class="muted"></p>
+        <p id="cal-msg" class="error" role="status"></p>
+        <p id="cal-diag" class="physical__diag"></p>
+        <div class="physical__actions">
+          <button id="cal-skip" class="chip" type="button">Pular</button>
+          <button id="cal-cancel" class="chip" type="button">Cancelar</button>
+        </div>
+      </div>
+    </section>
+
     <!-- Aviso para girar o celular (só aparece em retrato, via CSS) -->
     <section id="rotate" class="screen">
       <div class="card">
@@ -67,10 +83,25 @@
 
       <!-- Manete física conectada: botões da tela ficam ocultos -->
       <section id="physical" class="physical" hidden>
-        <div class="card">
+        <div class="card physical__card">
           <h1>Manete conectada</h1>
           <p id="physical-name" class="muted"></p>
-          <p class="muted">Os comandos da manete estão sendo enviados ao PC. Desconecte-a para voltar aos botões da tela.</p>
+          <p class="muted">Os comandos da manete vão para o PC. Desconecte-a para voltar aos botões da tela.</p>
+          <label class="physical__profile">
+            Perfil de botões
+            <select id="gp-profile"></select>
+          </label>
+          <p id="gp-profile-note" class="muted physical__note"></p>
+          <p id="gp-live" class="physical__live" aria-live="polite"></p>
+          <!-- Diagnóstico: índices crus que o navegador entrega (b0..bN, a0..aN) -->
+          <p class="physical__diag-title">Diagnóstico (o que a manete envia agora)</p>
+          <p id="gp-diag" class="physical__diag"></p>
+          <p id="gp-other" class="physical__diag"></p>
+          <div class="physical__actions">
+            <button id="gp-calibrate" class="primary" type="button">Calibrar / Remapear</button>
+            <button id="gp-calibrate-triggers" class="chip" type="button">Calibrar só L2/R2 (ZL/ZR)</button>
+            <button id="gp-reset" class="chip" type="button" hidden>Esquecer esta manete</button>
+          </div>
         </div>
       </section>
 
@@ -137,6 +168,7 @@
       <p id="gamepad-hint" class="hint muted"></p>
     </main>
 
+    <script src="/gamepad-map.js"></script>
     <script src="/controller.js"></script>
   </body>
 </html>

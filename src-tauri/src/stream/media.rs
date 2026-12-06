@@ -1,0 +1,338 @@
+//! Captura e codificação de uma transmissão, compartilhadas por todos os
+//! amigos que assistem.
+//!
+//! A imagem e o som são capturados e codificados **uma vez**. As trilhas
+//! (`TrackLocalStaticSample`) entram em uma conexão WebRTC por amigo
+//! (`sender.rs`); o webrtc-rs copia cada pacote para todas elas. O upload
+//! cresce com o número de amigos, mas a CPU e a GPU não.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use webrtc::api::media_engine::{MIME_TYPE_H264, MIME_TYPE_OPUS};
+use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
+
+use crate::controllers::LinkKind;
+
+/// O que transmitir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CaptureSource {
+    /// O monitor principal inteiro.
+    Monitor,
+    /// Só uma janela (id vindo de `stream_windows`).
+    Window { id: u64 },
+}
+
+/// Qualidade da transmissão (depende de ser rede local ou Internet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SendParams {
+    pub fps: u32,
+    pub video_bitrate: u32,
+    pub audio_bitrate: i32,
+    /// Acima desta largura, a imagem é reduzida pela metade (4K -> 1080p).
+    pub max_width: u32,
+}
+
+impl SendParams {
+    pub fn for_route(route: LinkKind) -> Self {
+        match route {
+            LinkKind::Lan => Self { fps: 60, video_bitrate: 20_000_000, audio_bitrate: 128_000, max_width: 2560 },
+            LinkKind::Internet => Self { fps: 60, video_bitrate: 8_000_000, audio_bitrate: 96_000, max_width: 1920 },
+        }
+    }
+
+    /// Com algum amigo pela Internet, todos recebem a qualidade da Internet
+    /// (a imagem é codificada uma vez só).
+    pub fn for_routes(routes: impl IntoIterator<Item = LinkKind>) -> Self {
+        if routes.into_iter().any(|r| r == LinkKind::Internet) {
+            Self::for_route(LinkKind::Internet)
+        } else {
+            Self::for_route(LinkKind::Lan)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaUpdate {
+    /// Primeiro quadro codificado (ou codificador recriado).
+    Live { encoder: String, hardware: bool, width: u32, height: u32 },
+    /// Aviso sem encerrar (por exemplo, sem som do sistema).
+    Warning(String),
+    /// A transmissão precisa acabar (janela fechada, captura impossível).
+    Failed(String),
+}
+
+pub type MediaUpdateFn = Arc<dyn Fn(MediaUpdate) + Send + Sync>;
+
+pub struct MediaPipeline {
+    pub video: Arc<TrackLocalStaticSample>,
+    pub audio: Arc<TrackLocalStaticSample>,
+    force_key: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    bitrate: Arc<AtomicU32>,
+    params: SendParams,
+}
+
+impl MediaPipeline {
+    pub fn new(params: SendParams) -> Arc<Self> {
+        let video = Arc::new(TrackLocalStaticSample::new(
+            RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_H264.to_owned(),
+                clock_rate: 90_000,
+                channels: 0,
+                sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".to_owned(),
+                rtcp_feedback: vec![],
+            },
+            "video".to_owned(),
+            "pta-screen".to_owned(),
+        ));
+        let audio = Arc::new(TrackLocalStaticSample::new(
+            RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_OPUS.to_owned(),
+                clock_rate: 48_000,
+                channels: 2,
+                // Igual ao registrado por `register_default_codecs`, para casar o payload type.
+                // O estéreo é pedido pelo player, na resposta (`stereo=1`).
+                sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(),
+                rtcp_feedback: vec![],
+            },
+            "audio".to_owned(),
+            "pta-screen".to_owned(),
+        ));
+        Arc::new(Self {
+            video,
+            audio,
+            force_key: Arc::new(AtomicBool::new(true)),
+            stop: Arc::new(AtomicBool::new(false)),
+            bitrate: Arc::new(AtomicU32::new(params.video_bitrate)),
+            params,
+        })
+    }
+
+    /// Pede um quadro-chave (amigo novo conectou ou perdeu pacotes).
+    pub fn request_keyframe(&self) {
+        self.force_key.store(true, Ordering::Relaxed);
+    }
+
+    /// Ajusta a taxa de vídeo sem reiniciar o codificador.
+    pub fn set_video_bitrate(&self, bps: u32) {
+        self.bitrate.store(bps, Ordering::Relaxed);
+    }
+
+    pub fn video_bitrate(&self) -> u32 {
+        self.bitrate.load(Ordering::Relaxed)
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Abre a fonte e começa a capturar. Bloqueia até a fonte abrir (ou
+    /// falhar), para o erro aparecer na hora, antes de convidar os amigos.
+    pub fn start(&self, source: CaptureSource, rt: tokio::runtime::Handle, up: MediaUpdateFn) -> Result<(), String> {
+        start_impl(self, source, rt, up)
+    }
+}
+
+impl Drop for MediaPipeline {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(windows)]
+fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Handle, up: MediaUpdateFn) -> Result<(), String> {
+    use std::time::Instant;
+    use webrtc::media::Sample;
+
+    use super::capture_win::{FrameSource, MonitorCapturer};
+    use super::encoder_win::{self, EncoderParams, RawFrame};
+    use super::opus::{OpusEncoder, FRAME_MS, MAX_PACKET};
+    use super::pacer::AudioPacer;
+    use super::wgc_win::WindowCapturer;
+
+    let params = m.params;
+    let t0 = Instant::now();
+
+    // Vídeo: captura -> (fila de 1 quadro) -> codificador -> RTP.
+    let (frames_tx, frames_rx) = std::sync::mpsc::sync_channel::<RawFrame>(1);
+    {
+        let (stop, up, fk, rt, video, bitrate) =
+            (m.stop.clone(), up.clone(), m.force_key.clone(), rt.clone(), m.video.clone(), m.bitrate.clone());
+        std::thread::Builder::new()
+            .name("pta-encoder".into())
+            .spawn(move || {
+                let mut prev: Option<i64> = None;
+                // Codificador atual; `None` depois de avisar a interface do primeiro quadro.
+                let announce = std::cell::RefCell::new(None::<(String, bool, u32, u32)>);
+                let ep = EncoderParams { fps: params.fps, bitrate: params.video_bitrate };
+                let r = encoder_win::run(
+                    ep,
+                    frames_rx,
+                    fk,
+                    stop.clone(),
+                    bitrate,
+                    |i, w, h| *announce.borrow_mut() = Some((i.name.clone(), i.hardware, w, h)),
+                    |f| {
+                        let gap = prev.map(|p| f.time - p).unwrap_or(10_000_000 / params.fps as i64);
+                        prev = Some(f.time);
+                        let duration = Duration::from_nanos((gap.clamp(10_000, 10_000_000) * 100) as u64);
+                        // Avisa "ao vivo" antes de enviar: quem recebe o primeiro quadro já encontra o estado certo.
+                        if let Some((encoder, hardware, width, height)) = announce.borrow_mut().take() {
+                            up(MediaUpdate::Live { encoder, hardware, width, height });
+                        }
+                        let _ = rt.block_on(video.write_sample(&Sample { data: f.data.into(), duration, ..Default::default() }));
+                    },
+                );
+                if let Err(e) = r {
+                    if !stop.swap(true, Ordering::Relaxed) {
+                        up(MediaUpdate::Failed(e));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
+
+    // A fonte é aberta dentro da thread da captura (objetos COM ficam na thread que os criou);
+    // o resultado da abertura volta por este canal.
+    let (opened_tx, opened_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    {
+        let (stop, up, fk) = (m.stop.clone(), up.clone(), m.force_key.clone());
+        std::thread::Builder::new()
+            .name("pta-capture".into())
+            .spawn(move || {
+                super::com_init();
+                let opened: Result<Box<dyn FrameSource>, String> = match source {
+                    CaptureSource::Monitor => MonitorCapturer::new().map(|c| Box::new(c) as Box<dyn FrameSource>),
+                    CaptureSource::Window { id } => WindowCapturer::new(id).map(|c| Box::new(c) as Box<dyn FrameSource>),
+                };
+                let mut cap = match opened {
+                    Ok(c) => {
+                        let _ = opened_tx.send(Ok(()));
+                        c
+                    }
+                    Err(e) => {
+                        stop.store(true, Ordering::Relaxed);
+                        let _ = opened_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let min_gap = Duration::from_micros(1_000_000 / params.fps.max(1) as u64);
+                let mut buf = Vec::new();
+                let mut latest: Option<(Vec<u8>, u32, u32)> = None;
+                let mut fresh = false;
+                let mut last_sent = Instant::now() - min_gap;
+                let mut errors = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    if cap.closed() {
+                        if !stop.swap(true, Ordering::Relaxed) {
+                            up(MediaUpdate::Failed("A janela transmitida foi fechada.".into()));
+                        }
+                        return;
+                    }
+                    let scale = if cap.source_width() > params.max_width { 2 } else { 1 };
+                    let wait = min_gap.saturating_sub(last_sent.elapsed()).as_millis().max(1) as u32;
+                    match cap.next_frame(wait.min(16), scale, &mut buf) {
+                        Ok(Some((w, h))) if w > 0 && h > 0 => {
+                            latest = Some((std::mem::take(&mut buf), w, h));
+                            fresh = true;
+                            errors = 0;
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            errors += 1;
+                            if errors > 50 || cap.closed() {
+                                if !stop.swap(true, Ordering::Relaxed) {
+                                    up(MediaUpdate::Failed(e));
+                                }
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                    // Imagem parada (ou janela minimizada): reenvia o último quadro a cada
+                    // 1 s ou quando alguém pediu quadro-chave (amigo novo entrando).
+                    let resend =
+                        latest.is_some() && (last_sent.elapsed() >= Duration::from_secs(1) || fk.load(Ordering::Relaxed));
+                    if (fresh || resend) && last_sent.elapsed() >= min_gap {
+                        if let Some((data, w, h)) = &latest {
+                            let frame =
+                                RawFrame { data: data.clone(), width: *w, height: *h, time: (t0.elapsed().as_nanos() / 100) as i64 };
+                            // Codificador ocupado: descarta (melhor que acumular atraso).
+                            match frames_tx.try_send(frame) {
+                                Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                                Err(_) => return,
+                            }
+                            last_sent = Instant::now();
+                            fresh = false;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    match opened_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            m.stop();
+            return Err("A captura não respondeu a tempo.".into());
+        }
+    }
+
+    // Áudio: loopback -> quadros de 10 ms -> Opus -> RTP.
+    let (stop, audio) = (m.stop.clone(), m.audio.clone());
+    std::thread::Builder::new()
+        .name("pta-audio".into())
+        .spawn(move || {
+            let mut enc = match OpusEncoder::new(params.audio_bitrate) {
+                Ok(e) => e,
+                Err(e) => return up(MediaUpdate::Warning(e)),
+            };
+            let mut pacer = AudioPacer::new(Instant::now());
+            let mut packet = [0u8; MAX_PACKET];
+            let r = super::audio_win::run(&stop, |pcm| {
+                pacer.push(pcm);
+                while let Some(chunk) = pacer.pop(Instant::now()) {
+                    if let Ok(n) = enc.encode(&chunk, &mut packet) {
+                        let sample = Sample { data: packet[..n].to_vec().into(), duration: Duration::from_millis(FRAME_MS), ..Default::default() };
+                        let _ = rt.block_on(audio.write_sample(&sample));
+                    }
+                }
+            });
+            if let Err(e) = r {
+                up(MediaUpdate::Warning(format!("Transmitindo sem som: {e}")));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn start_impl(m: &MediaPipeline, _: CaptureSource, _: tokio::runtime::Handle, _: MediaUpdateFn) -> Result<(), String> {
+    m.stop();
+    Err("A transmissão de tela só funciona no Windows.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_internet_friend_lowers_the_quality_for_everyone() {
+        assert_eq!(SendParams::for_routes([LinkKind::Lan, LinkKind::Lan]), SendParams::for_route(LinkKind::Lan));
+        assert_eq!(SendParams::for_routes([LinkKind::Lan, LinkKind::Internet]), SendParams::for_route(LinkKind::Internet));
+        assert_eq!(SendParams::for_routes([]), SendParams::for_route(LinkKind::Lan));
+    }
+
+    #[test]
+    fn capture_source_json_matches_the_frontend() {
+        assert_eq!(serde_json::from_str::<CaptureSource>(r#"{"kind":"monitor"}"#).unwrap(), CaptureSource::Monitor);
+        assert_eq!(serde_json::from_str::<CaptureSource>(r#"{"kind":"window","id":1234}"#).unwrap(), CaptureSource::Window { id: 1234 });
+        assert!(serde_json::from_str::<CaptureSource>(r#"{"kind":"process","id":1}"#).is_err());
+    }
+}

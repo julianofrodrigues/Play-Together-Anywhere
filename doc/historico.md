@@ -1,5 +1,110 @@
 # Histórico
 
+## v0.4.1: escolher a janela, vários amigos e voltar à transmissão
+
+Convites, Nick#ID, celulares e o pacote de 16 bytes continuam iguais. **As mensagens da transmissão mudaram**: a v0.4.1 não transmite para a v0.4.0 nem assiste a ela.
+
+### Entregue
+
+- **Escolher a janela** (`stream/wgc_win.rs`, `StreamSetupDialog.vue`): lista das janelas abertas (título e executável, sem o próprio app, sem janelas escondidas ou de ferramenta). Captura com Windows Graphics Capture, sem cursor e sem a borda amarela do Windows 11. **Tela inteira** continua como opção. Fechar a janela encerra a transmissão com aviso.
+- **Cópia GPU → CPU compartilhada** (`stream/capture_win.rs`): `Readback` e a interface `FrameSource`, usadas pela tela inteira e pela janela.
+- **Vários amigos** (`stream/media.rs`, `stream/mod.rs`, `stream/sender.rs`): uma captura e uma codificação; as trilhas H.264 e Opus entram numa conexão WebRTC por amigo (até 8). Cada amigo tem os próprios slots de manete. Um amigo novo pede quadro-chave ao conectar.
+- **Taxa ajustável** (`stream/encoder_win.rs`): se um amigo pela Internet entra numa transmissão da rede local, a taxa cai para 8 Mbit/s sem reiniciar o codificador.
+- **Convidar durante a transmissão:** **Convidar** para quem está conectado e ainda não foi convidado, **Convidar de novo** para quem saiu.
+- **Sair e voltar** (`auth.rs`): mensagens novas `streamLeave` (quem assiste saiu ou recusou; a transmissão continua para os outros) e `streamJoin` (pede uma oferta nova; só quem foi convidado recebe). `streamStop` passou a significar só "acabou para todos".
+- **Esc minimiza** (`StreamPlayer.vue`, `DashboardView.vue`): o player fica escondido com a conexão aberta, as manetes mandam um pacote neutro e param, o som continua. **▶ Voltar à transmissão** (embaixo da tela e no painel) traz a imagem de volta. **Sair da transmissão** é um botão separado. **↻ Reconectar** quando a conexão cai.
+- **Correção** (`stream/media.rs`): o aviso "Ao vivo" saía depois de o primeiro quadro já estar na rede. Agora sai antes. O teste de ponta a ponta pegou a diferença.
+- Comandos novos: `stream_sources`, `stream_invite`, `stream_viewer_leave`, `stream_viewer_rejoin`, `stream_viewer_dismiss`. `stream_viewer_close` saiu.
+
+### Decisões
+
+| Decisão | Motivo |
+| --- | --- |
+| Windows Graphics Capture para uma janela, DXGI Desktop Duplication para a tela inteira | O Graphics Capture captura só a janela escolhida, mesmo coberta por outra, então nada além do jogo vaza. A duplicação continua como opção "Tela inteira" e para jogos em tela cheia exclusiva que não entregam imagem à captura de janela |
+| Nada vem escolhido na lista de janelas | Quem transmite decide de propósito o que vai mostrar |
+| O id da janela é conferido de novo no Rust | O valor vem do frontend: só uma janela visível da lista pode ser capturada |
+| Uma codificação para todos os amigos | As trilhas `TrackLocalStaticSample` entram em todas as conexões; a CPU e a GPU não pesam mais com cada amigo. O custo é a mesma qualidade para todos (a da Internet, se um deles estiver fora da rede local) e o upload somado |
+| Esc minimiza em vez de sair | Sair sem querer no meio do jogo derrubava a conexão. Minimizado, a conexão continua e a volta é imediata; sair de verdade é um botão separado, e mesmo assim dá para voltar com `streamJoin` |
+| Minimizado, as manetes param | Quem minimizou provavelmente está usando outra coisa; o personagem fica parado em vez de receber comandos sem querer |
+| Limite de 8 amigos | O upload cresce com cada amigo (8 × 8 Mbit/s pela Internet já são 64 Mbit/s) |
+
+### Verificado
+
+- `cargo test`: 109 testes passaram, 1 ignorado (o de ponta a ponta, que precisa de monitor).
+- Teste de ponta a ponta rodado pelo mantenedor no Windows: vídeo (45 KB) e áudio (115 a 127 pacotes) chegaram aos dois receptores. A verificação do aviso "Ao vivo" falhou por causa da correção descrita acima; a rodada depois da correção ainda não foi registrada.
+- `vue-tsc --noEmit` sem erros; 10 testes Node (`test:friend` e `test:stream`) passaram.
+
+### Não testado nesta versão
+
+- Dois ou mais PCs reais, pela rede local e pela Internet, com jogos de verdade.
+- A tela do app em execução (lista de janelas, player, minimizar e voltar): compilada e checada por tipos.
+
+## v0.4.0: transmissão de tela e som entre PCs, nos dois sentidos
+
+Primeira versão da transmissão. Não chegou a ser publicada: a v0.4.1 a substitui.
+
+### Entregue
+
+- **Captura** (`stream/capture_win.rs`): tela inteira do monitor principal com DXGI Desktop Duplication, recriada sozinha quando o modo de vídeo muda.
+- **Conversão** (`stream/convert.rs`): BGRA para NV12, BT.709 faixa limitada, com redução 2x acima de 2560 px (LAN) ou 1920 px (Internet).
+- **H.264** (`stream/encoder_win.rs`): MFT de hardware (NVENC, Quick Sync, AMF) com eventos assíncronos; sem GPU, o MFT por software da Microsoft. Baseline, CBR, baixa latência, quadro-chave a cada 2 s e sob pedido (PLI/FIR).
+- **Áudio** (`stream/audio_win.rs`, `pacer.rs`, `opus.rs`): WASAPI loopback, quadros de 10 ms, Opus 48 kHz estéreo com FEC e DTX.
+- **WebRTC de quem transmite** (`stream/sender.rs`): webrtc-rs com trilhas H.264 e Opus e o canal `input` (sem ordem, sem retransmissão).
+- **Sinalização e autorização** (`stream/mod.rs`, `auth.rs`): `streamOffer`, `streamAnswer`, `streamStop` pela sessão autenticada de `peers.rs` e `friend.rs`. Qualquer lado pode transmitir.
+- **Player** (`StreamPlayer.vue`, `streamMetrics.ts`): tela cheia, métricas opcionais (FPS, latência, LAN/Internet), Opus estéreo pedido na resposta SDP, até 4 manetes locais enviadas ao PC que transmite.
+- **Painel** (`StreamPanel.vue`, `useStream.ts`): **Transmitir minha tela** (um amigo por vez), andamento, **Parar** e o aviso **Assistir / Recusar**. Na v0.4.0, Esc fechava o player e encerrava a transmissão.
+
+### Decisões
+
+| Decisão | Motivo |
+| --- | --- |
+| DXGI Desktop Duplication para a tela inteira | Funciona do Windows 8 em diante, captura qualquer API gráfica (lê a imagem composta do monitor) e é o caminho usado por Sunshine e Parsec |
+| Player no WebView2, não um decodificador em Rust | O Chromium do WebView2 já decodifica H.264 na GPU, tem buffer de recepção adaptativo e mostra o vídeo com baixa latência. Em Rust seria preciso um decodificador, um renderizador e um mixer de áudio |
+| Conversão de cor na CPU | Menos código que o Video Processor do D3D11 e funciona com qualquer MFT (com e sem gerenciador D3D). Em 1080p custa alguns ms por quadro com `opt-level = 3` |
+| `unsafe-libopus` em vez de `opus`/`audiopus` | É a libopus oficial traduzida para Rust: não precisa de cmake nem de compilador C para gerar o app |
+| Sinalização pela sessão do convite | O par já foi autenticado e aprovado nessa conexão; não precisa de servidor nem de troca manual de código |
+| Canal `input` não confiável | Um pacote de manete atrasado não pode segurar os seguintes. O estado inteiro vai em cada pacote e é reenviado a cada 100 ms |
+| Taxa fixa (20 Mbit/s na LAN, 8 Mbit/s na Internet) | O webrtc-rs não ajusta a taxa do codificador pela banda disponível. Ficou para uma versão futura |
+
+## v0.3.0: convite de amigos por Nick#ID e rota LAN / Internet
+
+Celulares (QR Code e código de 6 dígitos), slots, retomada e o pacote de 16 bytes continuam iguais.
+
+### Entregue
+
+- **Convite de amigo** (`peers.rs`, `invite.rs`): link `pta1:` e QR Code, token de 128 bits, uso único, 10 minutos.
+- **Identidade assinada** (`auth.rs`, `identity.rs`): o amigo assina com a chave Ed25519 do Nick#ID um desafio novo a cada conexão. O host também assina, e o cliente confere que a chave é a do convite.
+- **Cartão Aceitar / Recusar** no PC do host (`JoinRequestCards.vue`), com Nick#ID, impressão digital e LAN/Internet. Aceito, o amigo ocupa um slot do mesmo hub dos celulares (`PairMethod::Friend`).
+- **Amigos confiáveis** (`trust.rs`, `TrustedPeers.vue`): opcional ao aceitar. Entram sem cartão, com a assinatura conferida. Lista em `trust.json`. O cliente guarda as salas em que entrou e pode reconectar na LAN sem convite.
+- **LAN Direta** (`discovery.rs`, `friend.rs`): UDP broadcast na porta 47810, conexão por WebSocket em `/peer`. Indicador verde.
+- **Internet P2P** (`rtc.rs`): WebRTC com STUN público e TURN opcional (`network.json`). Indicador **Internet P2P**.
+- **Cliente** (`FriendRoom.vue`, `useFriend.ts`): cola o link, acompanha o andamento e envia o estado de uma manete ligada ao PC dele (layout padrão da Gamepad API).
+- Frontend: `ConnectionBadge` no painel Jogadores para amigos.
+
+### Decisões
+
+| Decisão | Motivo |
+| --- | --- |
+| O amigo usa o app, não o navegador do celular | A descoberta na LAN (UDP broadcast) e o WebRTC a partir de uma página `http://` na rede local não são possíveis num navegador. Navegadores também só liberam Ed25519 e chaves persistentes em contextos seguros |
+| Descoberta por UDP broadcast, sem mDNS | Só precisa da biblioteca padrão e funciona em qualquer rede doméstica. O mDNS exigiria outra dependência e muitos roteadores o bloqueiam. O pedido do projeto aceita um ou outro |
+| Sem servidor de sinalização: oferta no convite e resposta colada à mão | O projeto não depende de servidor central. O custo é um passo manual (copiar um código) na conexão pela Internet. Um servidor de sinalização opcional ficou para depois |
+| Convite pela Internet só quando há candidato STUN ou TURN | Uma oferta só com endereços locais não adianta fora da rede e deixaria o link maior sem motivo |
+| Um canal de dados confiável e ordenado | O diálogo de autorização precisa de entrega garantida. A entrada é reenviada a cada 1 s e a cada mudança, então um atraso não deixa o botão preso |
+| Mesmo diálogo para WebSocket e WebRTC (`transport::Channel`) | Uma única implementação de autenticação e de sessão. O `serve_joined` do servidor atende celulares e amigos |
+| Token do convite nunca trafega; vai um resumo com o nonce | Quem escuta a rede local não consegue reutilizar o convite |
+| Chave pública só em hex minúsculo | Evita que a mesma chave apareça com duas grafias e fure a lista de confiáveis |
+| Recusar não consome o convite | O dono pode ter recusado por engano ou o amigo pode tentar de novo. O convite expira de qualquer jeito |
+| Confiança vale para Nick#ID **e** chave | O Nick#ID não é único. Mesmo nome com outra chave volta a mostrar o cartão |
+
+### Limitações e pendências
+
+- A conexão pela Internet exige uma troca manual de código de resposta. Não há reconexão rápida pela Internet para amigos confiáveis, só na LAN.
+- Sem TURN, redes com NAT simétrico (algumas operadoras de celular e redes corporativas) podem não conectar.
+- O cliente só repassa manetes com layout padrão da Gamepad API, sem calibração. Não há toque na tela no app de PC.
+- A porta UDP 47810 precisa estar liberada no firewall do host para a LAN Direta. Se estiver ocupada (duas cópias do app), a descoberta fica desligada e o amigo cai para a Internet.
+- Os testes de WebRTC rodam dois pares no mesmo PC, com candidatos locais. A conexão por STUN real, atravessando NATs, **não foi testada** nesta versão.
+- O frontend (cartão, janela de convite, painel do amigo) foi verificado por tipos e compilação (`vue-tsc`, `vite build`), mas **não foi aberto numa janela real**: o ambiente de desenvolvimento não rodou o app Tauri.
+
 ## v0.2.1: melhorias no controle de celular
 
 Pareamento, slots P1–P4, retomada e protocolo continuam compatíveis com a v0.2.0.
@@ -30,12 +135,14 @@ Pareamento, slots P1–P4, retomada e protocolo continuam compatíveis com a v0.
 | Versão do protocolo | `0x01` | `0x01` (compatível) |
 | Parâmetros do WebSocket | `cid`, `name`, credencial | Mais `mode` (`xinput` ou `dinput`) |
 | Mensagens PC → celular | `welcome`, `slot`, `kicked`, `error` | Mais `mode` |
-| Rotas HTTP | `/`, `/controller.js`, `/controller.css`, `/health`, `/ws` | Mais `/tokens.css` |
+| Rotas HTTP | `/`, `/controller.js`, `/controller.css`, `/health`, `/ws` | Mais `/tokens.css` e `/gamepad-map.js` |
 | Cores do celular | Cópia própria da paleta escura | O `tokens.css` do PC, nos dois temas |
 | Fundo do modo claro | `#F3F5F4` / `#FFFFFF` | `#EFEADF` / `#FAF6EE` (creme) |
 | Botão pressionado (celular) | `filter: brightness(1.8)` | Preenchido com `--accent` |
-| Testes do backend | 22 | 43 |
-| Testes da página do celular | Nenhum | 25, num navegador headless (`npm run test:controller`) |
+| Testes do backend | 22 | 45 |
+| Testes da página do celular | Nenhum | 51 no Node e 39 num navegador headless (`npm run test:controller`) |
+| Manete física | Índices W3C fixos | Perfis, normalização de eixos e chapéu, calibração por manete |
+| Limite de pacotes | Nenhum | Celular: 1 a cada 16 ms. PC: 120 por segundo por conexão |
 | Botão pressionado | Encolhia (`scale(0.94)`), o que causava o flicker | Só muda de cor |
 | Dependência | `vigem-client` | `vigem-client` com o recurso `unstable_ds4` |
 
@@ -99,6 +206,152 @@ Proteções extras contra gestos do navegador sobre os controles: `touch-action:
 | Capturas de tela nos 4 temas e layouts | Conferidas: ícones PS centralizados, sem verde no PlayStation, botão pressionado sem mudar de tamanho, dica fora do D-Pad |
 
 Ainda falta teste manual em celular real e no ViGEmBus real: flicker no aparelho, DS4 visto pelo Windows e pela Steam, Home abrindo o overlay da Steam.
+
+### Mapeamento de manetes físicas Bluetooth (terceira parte da v0.2.1)
+
+Problema: com uma manete Bluetooth ligada ao celular (por exemplo, a Ace Pocket), os botões físicos não batiam com os da tela. Pelo toque funcionava.
+
+#### Causas
+
+| Causa | Detalhe |
+| --- | --- |
+| Índices W3C fixos | `readGamepad` lia sempre os índices do layout `standard`, mesmo com `mapping !== "standard"`, e só mostrava um aviso |
+| `mapping` não confiável no Android | O Chrome do Android reporta `"standard"` mesmo quando os índices estão errados ([issue 40110064](https://issues.chromium.org/issues/40110064)). Confiar só no `mapping` não resolve |
+| Layout Switch | Manetes com botões no estilo do Switch (A à direita, B embaixo), como a AceGamer Pocket no modo N-S, mandam pelo nome do botão. A tela segue a posição. Resultado: A↔B e X↔Y trocados |
+| Eixos ignorados | Gatilhos e D-Pad que chegam como eixos (comum em HID e DirectInput) não eram lidos |
+| Sem zona morta no analógico físico | O ruído de um analógico parado mudava o estado a cada quadro e gerava até um pacote por quadro |
+
+#### Entregue
+
+- **`gamepad-map.js`**: módulo puro com perfis, leitor com histerese e zonas mortas, decodificação de chapéu, calibração e sanitização. Veja [controles.md](controles.md#manete-física-normalização-v021).
+- **Camada única**: toque e manete produzem o mesmo estado lógico (os nomes de botão da tela), e `commit()` é o único conversor para o pacote, em XInput e em D-Input.
+- **Perfis embutidos**: Padrão (W3C), Layout Switch (Ace Pocket / AceGamer, detectado pelo nome), HID genérico (Android/Linux) e DirectInput genérico.
+- **Painel "Manete conectada"**: mostra o nome e o mapeamento, tem a lista de perfis, a linha "Apertado agora" (conferência ao vivo), **Calibrar / Remapear** e **Esquecer esta manete**.
+- **Calibração**: 21 passos; aceita botão, eixo ou chapéu; exige soltar entre passos; recusa repetidos; Pular e Cancelar; nada vai ao jogo enquanto calibra; salvo por `gamepad.id`.
+- **Limites de envio**: o celular envia no máximo 1 pacote a cada 16 ms. O PC aplica no máximo 120 por segundo por conexão e nunca perde o último estado.
+
+#### Decisões
+
+| Decisão | Motivo |
+| --- | --- |
+| A posição física manda (padrão W3C), não o nome impresso no botão | A tela é posicional: o botão de baixo é A/✕. Assim a mão faz o mesmo movimento na tela e na manete. Quem prefere pelo nome pode calibrar |
+| Perfil pode valer mesmo com `mapping === "standard"` | O Chrome do Android diz "standard" para tudo |
+| Ace Pocket detectada pelo nome, com troca a um toque na lista | O nome Bluetooth e os índices reais não foram confirmados. Se a manete estiver no modo X-Input com o mesmo nome, basta escolher "Padrão" |
+| Calibração salva por `gamepad.id` no celular | Cada manete tem o seu mapeamento, e o mesmo modelo costuma ter o mesmo id |
+| Módulo separado (`gamepad-map.js`) e puro | Testável no Node sem navegador; o `controller.js` cuida só da tela e da rede |
+| Eixo de gatilho só conta depois de visto em repouso | Evita gatilho fantasma pela metade (o Chrome reporta 0 antes do primeiro movimento) |
+| Limitador no PC guarda o pacote mais recente em vez de descartar | Descartar poderia perder um "soltou o botão" e deixar o botão preso no jogo |
+| Só números finitos contam (texto, NaN e Infinity viram 0) | Os valores vêm do driver da manete e do navegador; nada é convertido implicitamente |
+
+#### Estado de verificação
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test` | 45 passam (2 novos: limitador e flooding por WebSocket) |
+| `cargo build` | Sem warnings |
+| `tests/gamepad-map.test.mjs` | 23 passam |
+| `tests/controller-ui.test.mjs` | 34 passam (9 novos) |
+| `vue-tsc --noEmit` | Sem erros |
+| `node --check` em `controller.js` e `gamepad-map.js` | Sem erros |
+
+Falta testar com a Ace Pocket real (roteiro em [testes.md](testes.md#verificação-manual), passo 10). O resultado deve confirmar ou ajustar o padrão de nome e os índices do perfil "Layout Switch".
+
+### Gatilhos traseiros L2/R2 (ZL/ZR) na calibração (quarta parte da v0.2.1)
+
+Problema: na calibração, os gatilhos traseiros de manetes como a Ace Pocket não eram reconhecidos ao apertar, ou disparavam sozinhos.
+
+#### Causas
+
+| Causa | Efeito |
+| --- | --- |
+| O repouso de cada eixo era uma foto fixa do início da calibração, e o Chrome reporta **0** num eixo de gatilho até o primeiro movimento | Ao soltar, o gatilho ia para o repouso real (-1), que parecia "fora do repouso". O passo não terminava (esperava soltar para sempre) ou o passo seguinte capturava esse -1 como aperto fantasma |
+| O repouso salvo era calculado no valor cru (`rest = base < -0.5 ? -1 : 0`) | Gatilho que repousa em +1 e vai a -1 era salvo com repouso 0 e lia só metade do curso |
+| Botão só contava a partir de 0,6 e o flag `pressed` era ignorado | Gatilho em `buttons[]` com curso curto, ou que só liga `pressed`, não era capturado |
+| Passos pulados ficavam sem vínculo | Não dava para recalibrar só L2/R2 sem refazer tudo |
+
+#### Entregue
+
+- **`createCapture`** (substitui `detectInput` e `isAtRest`): uma máquina de estados (esperando soltar → ouvindo → segurando) que monitora ao mesmo tempo:
+  - `buttons[]`: `pressed` ou `value > 0,35`;
+  - `axes[]`: deslocamento de 0,5 ou mais em relação ao repouso atual do eixo;
+  - chapéus.
+- **Zero dinâmico**: o repouso de cada eixo começa na foto inicial. Ele é atualizado na soltura de cada controle capturado e quando um eixo fica parado fora do repouso por ~250 ms. O vínculo de eixo é calculado na **soltura**: `dir` pelo sinal de (pico − soltura) e `rest` no sentido do aperto. Isso acerta repouso -1, +1 e 0.
+- **"Calibrar só L2/R2 (ZL/ZR)"**: atalho com só os 2 passos dos gatilhos.
+- **"Agora solte."**: aviso enquanto o controle está apertado, já que a captura só acontece ao soltar.
+- **`mergeProfile`**: o que foi calibrado substitui, o que foi pulado fica como no perfil em uso. Entradas e eixos em conflito saem do perfil antigo (sem disparo duplo nem fantasma), e pares legítimos ficam.
+- **Leitura**: um botão com `pressed: true` conta como apertado mesmo com valor baixo.
+- **`tests/support/browser.mjs`**: o Chrome agora é encerrado se a abertura falhar depois de ele iniciar (antes, o `node --test` ficava preso). Também há nova tentativa enquanto a aba inicial ainda não aparece na lista do DevTools.
+
+Detalhes em [controles.md](controles.md#gatilhos-traseiros-l2r2--zlzr--ltrt-em-eixos-zero-dinâmico).
+
+#### Decisões
+
+| Decisão | Motivo |
+| --- | --- |
+| Capturar só na soltura | É o único momento em que se sabe o repouso real de um gatilho em eixo e, com ele, o sentido do aperto |
+| Repouso salvo "no sentido do aperto" (`dir × soltura`) | Um único formato (`{ a, dir, rest: -1 }`) cobre gatilhos de -1 a 1 e de 1 a -1, sem caso especial na leitura |
+| Botão tem preferência sobre eixo quando os dois acendem juntos | Alguns controles mandam o gatilho nos dois. O botão não depende de repouso |
+| Limiar de captura de 0,35 para botões e de 0,5 para eixos | 0,35 pega gatilhos com curso curto, como pedido. 0,5 em eixo fica bem acima da zona morta dos analógicos (0,12), então um analógico encostado não vira gatilho |
+| Adotar como repouso um eixo parado por ~250 ms enquanto espera soltar | Cobre o gatilho que "acorda" de 0 para -1. A instrução "solte tudo" evita adotar um analógico segurado |
+| Juntar com o perfil em uso em vez de começar do zero | Recalibrar só L2/R2 não pode estragar o resto. Isso preserva os perfis automáticos |
+
+#### Estado de verificação
+
+| Verificação | Resultado |
+| --- | --- |
+| `tests/gamepad-map.test.mjs` | 41 passam (18 novos) |
+| `tests/controller-ui.test.mjs` | 36 passam (2 novos) |
+| `cargo test` | 45 passam |
+| `node --check` em `controller.js` e `gamepad-map.js` | Sem erros |
+
+### Select, Start e gatilhos sem reação, e diagnóstico ao vivo (quinta parte da v0.2.1)
+
+Problema: com a AceGamer conectada por Bluetooth, apertar Select, Start ou os gatilhos traseiros não fazia nada, nem na tela de configuração.
+
+#### Causas encontradas no código
+
+| Causa | Efeito |
+| --- | --- |
+| A captura só começava a ouvir depois de ver **todos** os botões e eixos em repouso, e um eixo só era aceito como novo repouso se ficasse parado | Um eixo de sensor (giroscópio ou acelerômetro: a AceGamer tem giroscópio de 6 eixos, e o Chrome do Android expõe eixos extras) **nunca para**. A calibração ficava esperando "tudo solto" para sempre e não reconhecia nada, nem Select, Start ou gatilhos. Reproduzido no teste `REPRODUÇÃO: eixos de sensor …` |
+| Botão ativo em repouso bloqueava do mesmo jeito | Mesmo efeito |
+| Limiares altos (0,35 em botão, 0,5 em eixo) e `touched` ignorado | Gatilhos de curso curto e botões que só ligam `touched` passavam despercebidos |
+| A captura ficava com o primeiro controle que se mexia | Um analógico encostado sem querer podia "ganhar" do botão de verdade |
+| Só uma manete era observada, e eixos acima do índice 15 eram cortados | Um botão vindo por um segundo dispositivo, ou um gatilho depois dos eixos de sensor, ficava invisível |
+
+O código não tem como contornar um botão que **o sistema ou o navegador não entrega** à página. Por isso o diagnóstico ao vivo mostra o que chega de fato.
+
+#### Entregue
+
+- **Medição do repouso** (`createBaseline`, cerca de 0,5 s) no início da calibração. Detecta os eixos-sensor (que ficam de fora) e os botões presos (ignorados até serem soltos).
+- **Captura ampla** (`createCapture` reescrito):
+  - lê todos os botões (`pressed`, `touched` ou valor > 0,15) e todos os eixos (variação > 0,15), até os índices 31;
+  - escolhe ao soltar: o botão de maior valor, senão o eixo que mais se moveu (se passou de 0,4; 0,5 em analógico);
+  - movimento pequeno é recusado com aviso;
+  - um eixo inquieto passa a ser tratado como sensor depois de cerca de 2 s (ou 5 s segurando), para a captura nunca ficar presa.
+- **Diagnóstico ao vivo** (`describeActivity`) no painel da manete e na calibração. Mostra `bN`, `bN=valor`, `bN(toque)`, `aN=±v` e os sensores ignorados, para todas as manetes conectadas ("Outra manete [N] …"), atualizado a cada 100 ms.
+- **Eixos até o índice 31** (antes 15).
+- **Testes**: o `connectPad` dos testes de navegador agora espera o painel da manete aparecer, em vez de esperar um tempo fixo. Isso eliminou uma falha intermitente.
+
+#### Decisões
+
+| Decisão | Motivo |
+| --- | --- |
+| Detectar a partir de 0,15, mas exigir 0,4 para aceitar um eixo | Nada passa despercebido, e um toque leve no analógico não vira "Select" |
+| Escolher no fim do aperto (o que mais se moveu) em vez do primeiro que se mexeu | Mais robusto quando o gatilho mexe um pouco o analógico ou vem em botão e eixo ao mesmo tempo |
+| Sensores pela amplitude em repouso (> 0,1) e, depois, pela inquietação (mudou em mais da metade das leituras) | Pega giroscópio e acelerômetro sem confundir com a oscilação normal de um analógico parado (< 0,05). Na fase "escutando" isso não se aplica, para um polegar apoiado no analógico não o desativar |
+| Diagnóstico de todas as manetes, mas leitura só da primeira | Mostra se Select e Start chegam por outro dispositivo. Ler duas manetes ao mesmo tempo só vale a pena com dados reais que mostrem esse caso |
+| Diagnóstico atualizado a cada 100 ms e só quando o texto muda | Não pesa no laço de leitura e não gera tráfego (é só tela) |
+
+#### Estado de verificação
+
+| Verificação | Resultado |
+| --- | --- |
+| `tests/gamepad-map.test.mjs` | 51 passam (10 novos) |
+| `tests/controller-ui.test.mjs` | 39 passam (3 novos) |
+| `cargo test` | 45 passam |
+| `node --check` em `controller.js` e `gamepad-map.js` | Sem erros |
+
+Falta o teste com a AceGamer real (roteiro em [testes.md](testes.md#verificação-manual), passo 13). O diagnóstico vai mostrar o que ela envia para Select, Start, ZL e ZR.
 
 ## v0.2.0: Etapa 2 (celular como controle)
 

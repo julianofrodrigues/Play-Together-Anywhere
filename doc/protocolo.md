@@ -83,6 +83,8 @@ Feita por `gamepad::to_ds4`, com os mesmos valores do `DS4_BUTTONS` do ViGEm.
 - Tamanho diferente de 16 ou versão diferente de 1: o pacote é descartado e conta como inválido.
 - O celular envia um pacote a cada mudança de estado (no máximo um por quadro de tela) e um a cada segundo mesmo sem mudança.
 - O celular não envia se `bufferedAmount` do WebSocket passar de 256 bytes, para não acumular estados velhos em rede lenta.
+- O celular envia no máximo 1 pacote a cada 16 ms (`MIN_SEND_INTERVAL_MS`). Mudanças mais rápidas saem no quadro seguinte, sempre com o estado mais recente.
+- O PC aplica no máximo 120 pacotes por segundo por conexão (`MAX_PACKETS_PER_WINDOW`, `PacketLimiter` em `server.rs`). Acima disso, guarda só o pacote mais recente e o aplica quando a janela de 1 s vira. Assim o último estado (por exemplo, "soltou o botão") nunca se perde. Pacotes inválidos são recusados antes do limite e continuam contando para `MAX_BAD_PACKETS`.
 - Mensagens de texto do celular são ignoradas.
 
 ## PC para celular: JSON em texto
@@ -104,6 +106,107 @@ Códigos de `error`:
 | `bad-credential` | Token, código ou chave inválidos, ou pareamento encerrado |
 | `full` | Os 4 slots estão ocupados e não há quem substituir |
 | `bad-client-id` | `cid` com formato inválido |
+
+## Convite de amigo (v0.3.0)
+
+Fonte: `auth.rs` (mensagens e assinaturas), `invite.rs` (links), `peers.rs` (host), `friend.rs` (cliente), `discovery.rs` e `rtc.rs`.
+
+Os pacotes de entrada (16 bytes) são os mesmos de cima. O que muda é como o aparelho entra e por onde viaja.
+
+### Links
+
+| Texto | Formato | Quem gera |
+| --- | --- | --- |
+| Convite | `pta1:` + JSON em base64url: `v` (1), `h` (Nick#ID e chave do host), `t` (token, 32 hex), `e` (validade, Unix ms), `o` (oferta WebRTC em SDP, opcional) | Host |
+| Resposta | `pta1a:` + JSON em base64url: `v`, `k` (resumo do convite), `s` (resposta WebRTC em SDP) | Amigo, só na Internet P2P |
+
+Limites: 16 KB por link. O QR Code só é gerado até 2300 caracteres.
+
+### Transportes
+
+| Rota | Quando | Observação |
+| --- | --- | --- |
+| `GET /peer` (WebSocket, porta do servidor local) | LAN Direta | Mensagens de até 8 KB. A origem de navegador (`Origin`) é recusada. Quem vem de endereço público é marcado como Internet |
+| Canal de dados WebRTC `pta` (confiável e ordenado) | Internet P2P | STUN público; TURN se houver `network.json` |
+
+Nos dois, o diálogo e os pacotes passam por um `Channel` de mensagens de texto (JSON) e binárias (16 bytes), em `transport.rs`.
+
+### Descoberta na LAN (UDP, porta 47810)
+
+Pergunta (JSON): `{"pta":1,"hint":"<16 hex>"}` (resumo do convite) ou `{"pta":1,"hostKey":"<64 hex>"}` (reconexão de amigo confiável). O cliente envia por broadcast global em cada interface privada e para `127.0.0.1`, e repete uma vez após 600 ms. Resposta (unicast): `{"pta":1,"key":"<chave do host>","port":<porta>}`. O cliente só aceita a resposta se a chave for a do convite e conecta no IP de onde ela veio. O host responde no máximo 20 vezes por segundo.
+
+### Diálogo assinado
+
+Mensagens de texto com `type`:
+
+| Sentido | `type` | Campos |
+| --- | --- | --- |
+| amigo → host | `hello` | `clientNonce` (32 hex) |
+| host → amigo | `challenge` | `nonce` (32 hex), `host` (`nick`, `tag`, `publicKey`), `signature` |
+| amigo → host | `joinRequest` | `id` (`nick`, `tag`, `publicKey`), `proof`, `signature` |
+| host → amigo | `pending` | O cartão está na tela do dono |
+| host → amigo | `welcome` | `slot`, `resume` (vazio para amigos), `padError`. A partir daqui valem as mensagens `slot`, `mode`, `kicked` e `error` da seção anterior |
+| host → amigo | `rejected` | `reason` |
+| host → amigo | `error` | `code`, `message` |
+
+Assinaturas Ed25519 (hex), sobre texto separado por `|`:
+
+- host: `pta-host-v1|clientNonce|nonce|nick|tag|publicKey`
+- amigo: `pta-join-v1|nonce|proof|nick|tag|publicKey`
+- `proof` = `SHA-256("pta-invite-v1|token|nonce")` em hex. Vazio quando o amigo entra sem convite (só aceito se ele for confiável).
+
+O cliente confere que `host.publicKey` é a do convite e que a assinatura do host é válida. O host confere a assinatura do amigo, o formato do Nick#ID (chave em hex minúsculo) e a `proof` contra os convites ativos.
+
+Códigos de `error` do diálogo: `bad-message`, `bad-identity`, `bad-signature`, `bad-invite`, `invite-required`, `busy`, `timeout`, `no-identity`, mais `full` e `bad-client-id` do hub.
+
+Tempos: 10 s para o amigo se identificar, 120 s para o dono decidir, 5 min para o dono colar a resposta (Internet P2P), 10 min de validade do convite.
+
+## Transmissão de tela (v0.4.1)
+
+Fonte: `auth.rs` (mensagens), `stream/mod.rs` (regras), `stream/sender.rs` (canal de manetes) e `StreamPlayer.vue` (player).
+
+### Sinalização
+
+Mensagens JSON de texto na **sessão já autenticada** entre os dois PCs (a mesma do convite: WebSocket `/peer` na LAN ou canal de dados `pta` na Internet). Valem nos dois sentidos de sala: o dono pode transmitir para o amigo e o amigo para o dono. Mensagens que chegam por uma sessão que não existe são ignoradas.
+
+| Sentido | `type` | Campos | Significado |
+| --- | --- | --- | --- |
+| quem transmite → quem assiste | `streamOffer` | `sid` (número da transmissão), `sdp` | Convite ou oferta nova (também a resposta a `streamJoin`) |
+| quem assiste → quem transmite | `streamAnswer` | `sid`, `sdp` | Clicou em **Assistir**; resposta WebRTC |
+| quem assiste → quem transmite | `streamLeave` | `sid`, `reason` (opcional) | Saiu, recusou, ou já está assistindo outra transmissão. A transmissão continua para os outros |
+| quem assiste → quem transmite | `streamJoin` | `sid` | Quer voltar. Só quem foi convidado para aquele `sid` recebe um `streamOffer` novo |
+| quem transmite → quem assiste | `streamStop` | `sid`, `reason` (opcional) | A transmissão acabou para todos (ou o `streamJoin` era de uma transmissão que já acabou) |
+
+Regras:
+
+- O SDP precisa começar com `v=0` e ter até 64 KB. Mensagens de texto acima de 65 KB nem são lidas.
+- Cada `streamOffer` vale para uma conexão: depois da resposta, o player precisa de uma oferta nova.
+- Um PC assiste a uma transmissão por vez. Uma oferta de outro par enquanto você assiste recebe `streamLeave` com o motivo; se você já saiu da anterior, a nova é aceita.
+- Um PC transmite uma fonte por vez, para até 8 pares.
+- A v0.4.1 mudou o significado de `streamStop` (antes também era usado por quem assiste) e criou `streamLeave` e `streamJoin`. Não é compatível com a v0.4.0.
+
+### Mídia
+
+Uma conexão WebRTC por amigo, criada por quem transmite (`webrtc-rs`) e respondida pelo `RTCPeerConnection` do WebView2. ICE com os mesmos STUN/TURN de `network.json`.
+
+| Trilha | Codec | Detalhes |
+| --- | --- | --- |
+| Vídeo | H.264, `packetization-mode=1`, `profile-level-id=42e01f` | Baseline, CBR, até 60 FPS. Quadro-chave a cada 2 s, quando um amigo conecta e quando o receptor pede (PLI/FIR) |
+| Áudio | Opus 48 kHz, quadros de 10 ms, FEC, DTX | O player acrescenta `stereo=1;sprop-stereo=1` na resposta para receber em estéreo |
+
+### Canal `input` (manetes de quem assiste)
+
+Canal de dados criado por quem transmite, **sem ordem e sem retransmissão** (`ordered: false`, `maxRetransmits: 0`). Cada mensagem binária tem **17 bytes**:
+
+| Offset | Tamanho | Campo |
+| --- | --- | --- |
+| 0 | 1 | Número da manete local de quem assiste (0 a 3) |
+| 1 | 16 | Pacote de 16 bytes descrito acima (versão `0x01`) |
+
+- O player envia quando o estado muda e, sem mudança, a cada 100 ms (um pacote perdido logo é substituído).
+- Ao minimizar ou sair, o player manda um pacote neutro para cada manete que estava ativa.
+- Mensagens com outro tamanho ou manete fora de 0 a 3 são ignoradas, sem ocupar slot.
+- Cada manete ocupa um slot do hub (`PairMethod::Friend`, `client_id` `stream-<24 hex da chave>-<N>`). Se o dono do PC desconectar essa manete no painel **Jogadores**, ela não volta até a próxima conexão.
 
 ## Como alterar o protocolo
 

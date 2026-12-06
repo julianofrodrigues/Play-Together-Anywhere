@@ -1,32 +1,89 @@
+mod auth;
 mod controllers;
+mod discovery;
+mod friend;
 mod gamepad;
 mod identity;
+mod invite;
+mod peers;
 mod protocol;
+mod rtc;
 mod server;
+mod stream;
+mod transport;
+mod trust;
 
 use std::sync::Arc;
 
 use controllers::Hub;
+use discovery::{DiscoveryResponder, DISCOVERY_PORT};
+use friend::FriendClient;
 use identity::{IdentityService, OsVault};
+use peers::PeerService;
 use server::LocalServer;
+use stream::StreamService;
 use tauri::{Emitter, Manager};
+use trust::TrustStore;
 
 /// Evento enviado ao frontend sempre que os slots ou o pareamento mudam.
 pub const CONTROLLERS_EVENT: &str = "controllers-changed";
+/// Convites, solicitações pendentes e amigos confiáveis (lado do host).
+pub const PEERS_EVENT: &str = "peers-changed";
+/// Estado da conexão com a sala de um amigo (lado do cliente).
+pub const FRIEND_EVENT: &str = "friend-status";
+/// Transmissão de tela: pares conectados, transmissão enviada e recebida (v0.4.0).
+pub const STREAM_EVENT: &str = "stream-changed";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hub = Arc::new(Hub::new(gamepad::default_backend()));
+    let identity = Arc::new(IdentityService::new(Box::new(OsVault)));
 
     tauri::Builder::default()
-        .manage(IdentityService::new(Box::new(OsVault)))
-        .manage(LocalServer::start(hub.clone()))
-        .manage(hub)
-        .setup(|app| {
+        .manage(identity.clone())
+        .manage(hub.clone())
+        .setup(move |app| {
             let handle = app.handle().clone();
-            app.state::<Arc<Hub>>().set_listener(move |snapshot| {
+            hub.set_listener(move |snapshot| {
                 let _ = handle.emit(CONTROLLERS_EVENT, snapshot);
             });
+
+            // Pares confiáveis e configuração opcional de rede (TURN) ficam na pasta de dados do app.
+            let dir = app.path().app_data_dir()?;
+            let trust = Arc::new(TrustStore::open(dir.join("trust.json")));
+            let net_path = dir.join("network.json");
+
+            let stream = StreamService::new(hub.clone(), Some(net_path.clone()));
+            let handle = app.handle().clone();
+            stream.set_listener(move |snapshot| {
+                let _ = handle.emit(STREAM_EVENT, snapshot);
+            });
+
+            let peers = PeerService::new(identity.clone(), hub.clone(), trust.clone(), Some(net_path.clone()));
+            peers.set_stream(stream.clone());
+            let handle = app.handle().clone();
+            peers.set_listener(move |snapshot| {
+                let _ = handle.emit(PEERS_EVENT, snapshot);
+            });
+
+            let server = LocalServer::start(hub.clone(), peers.clone());
+            // Se a porta de descoberta estiver ocupada (outra cópia do app), a LAN Direta
+            // por broadcast fica indisponível, mas a conexão pela Internet continua.
+            if let Err(e) = DiscoveryResponder::start(DISCOVERY_PORT, peers.clone()) {
+                eprintln!("descoberta na LAN indisponível: {e}");
+            }
+
+            let friend = FriendClient::new(identity.clone(), trust, Some(net_path));
+            friend.set_stream(stream.clone());
+            let handle = app.handle().clone();
+            friend.set_listener(move |status| {
+                let _ = handle.emit(FRIEND_EVENT, status);
+            });
+
+            app.manage(server);
+            app.manage(peers);
+            app.manage(friend);
+            app.manage(stream);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -38,6 +95,30 @@ pub fn run() {
             controllers::controllers_snapshot,
             controllers::controller_disconnect,
             controllers::controller_move,
+            peers::invite_create,
+            peers::invite_cancel,
+            peers::invite_submit_answer,
+            peers::peers_snapshot,
+            peers::peer_decide,
+            peers::peer_untrust,
+            friend::friend_join,
+            friend::friend_reconnect,
+            friend::friend_leave,
+            friend::friend_input,
+            friend::friend_status,
+            friend::friend_hosts,
+            friend::friend_forget_host,
+            stream::stream_snapshot,
+            stream::stream_sources,
+            stream::stream_start,
+            stream::stream_invite,
+            stream::stream_stop,
+            stream::stream_viewer_offer,
+            stream::stream_viewer_answer,
+            stream::stream_viewer_leave,
+            stream::stream_viewer_rejoin,
+            stream::stream_viewer_dismiss,
+            stream::stream_clear_notice,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao executar o Play Together Anywhere");

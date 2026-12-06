@@ -42,6 +42,18 @@ const CLIENT_ID_MAX: usize = 64;
 pub enum PairMethod {
     Qr,
     Code,
+    /// Amigo aprovado pelo Nick#ID (convite, v0.3.0).
+    Friend,
+}
+
+/// Como o aparelho chegou ao PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkKind {
+    /// Mesma rede local: conexão direta pelo IP local ("LAN Direta").
+    Lan,
+    /// WebRTC pela Internet ("Internet P2P").
+    Internet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -69,6 +81,9 @@ pub enum Credential {
     Token(String),
     Pin(String),
     Resume(String),
+    /// O dono do PC aceitou (ou o par é confiável) e a assinatura foi conferida
+    /// em `peers.rs`. Nunca vem direto da rede.
+    Approved,
 }
 
 pub struct JoinRequest {
@@ -76,6 +91,7 @@ pub struct JoinRequest {
     pub client_id: String,
     pub name: String,
     pub mode: PadKind,
+    pub link: LinkKind,
 }
 
 #[derive(Debug)]
@@ -128,6 +144,7 @@ struct Device {
     client_id: String,
     name: String,
     method: PairMethod,
+    link: LinkKind,
     slot: usize,
     source: InputSource,
     /// Modo pedido pelo celular.
@@ -181,6 +198,7 @@ pub struct DeviceView {
     pub id: String,
     pub name: String,
     pub method: PairMethod,
+    pub link: LinkKind,
     pub source: InputSource,
     pub mode: PadKind,
     pub connected_at: u64,
@@ -295,6 +313,7 @@ impl Hub {
                     id: d.client_id.clone(),
                     name: d.name.clone(),
                     method: d.method,
+                    link: d.link,
                     source: d.source,
                     mode: d.mode,
                     connected_at: d.connected_at_ms,
@@ -388,7 +407,7 @@ impl Hub {
         }
         let mut free = (0..MAX_SLOTS).filter(|&i| st.slots[i].conn.is_none());
         match method {
-            PairMethod::Qr => free.next(),
+            PairMethod::Qr | PairMethod::Friend => free.next(),
             PairMethod::Code => free.last(),
         }
     }
@@ -431,6 +450,7 @@ impl Hub {
                     Some(r) if ct_eq(&r.client_id, &req.client_id) => (r.method, Some(r.slot)),
                     _ => return Err(JoinError::BadCredential),
                 },
+                Credential::Approved => (PairMethod::Friend, None),
             };
 
             // 2. O mesmo aparelho já conectado (outra aba ou reconexão rápida)
@@ -466,17 +486,21 @@ impl Hub {
             let conn = st.next_conn;
             st.next_conn += 1;
             st.resume.retain(|_, r| r.client_id != req.client_id);
-            let resume = random_hex(16);
-            st.resume.insert(
-                resume.clone(),
-                ResumeRecord { client_id: req.client_id.clone(), method, slot },
-            );
+            // Amigos reconectam pelo Nick#ID assinado, não por chave de retomada.
+            let resume = if method == PairMethod::Friend { String::new() } else { random_hex(16) };
+            if method != PairMethod::Friend {
+                st.resume.insert(
+                    resume.clone(),
+                    ResumeRecord { client_id: req.client_id.clone(), method, slot },
+                );
+            }
             st.devices.insert(
                 conn,
                 Device {
                     client_id: req.client_id.clone(),
                     name,
                     method,
+                    link: req.link,
                     slot,
                     source: InputSource::Touch,
                     mode: req.mode,
@@ -647,7 +671,10 @@ mod tests {
         mode: PadKind,
     ) -> (Result<Joined, JoinError>, UnboundedReceiver<ServerMsg>) {
         let (tx, rx) = unbounded_channel();
-        let r = hub.join(JoinRequest { credential: cred, client_id: id.into(), name: id.into(), mode }, tx);
+        let r = hub.join(
+            JoinRequest { credential: cred, client_id: id.into(), name: id.into(), mode, link: LinkKind::Lan },
+            tx,
+        );
         (r, rx)
     }
 

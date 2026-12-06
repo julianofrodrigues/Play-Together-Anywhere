@@ -1,0 +1,135 @@
+//! Conversão de cor da captura (BGRA, 8 bits) para NV12, o formato de entrada
+//! dos codificadores H.264 do Media Foundation.
+//!
+//! Usa a matriz BT.709 com faixa limitada (Y de 16 a 235), a mesma que o
+//! codificador anuncia no fluxo. Com `scale = 2`, cada pixel de saída é a média
+//! de um bloco 2x2 (usado para reduzir 4K para 1080p, por exemplo).
+
+/// Tamanho da imagem de saída: dividida por `scale` e arredondada para número par
+/// (o NV12 guarda a cor em blocos de 2x2).
+pub fn output_size(src_w: u32, src_h: u32, scale: u32) -> (u32, u32) {
+    let s = scale.max(1);
+    ((src_w / s) & !1, (src_h / s) & !1)
+}
+
+#[inline(always)]
+fn luma(r: i32, g: i32, b: i32) -> u8 {
+    (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8
+}
+
+#[inline(always)]
+fn chroma(r: i32, g: i32, b: i32) -> (u8, u8) {
+    let u = ((-26 * r - 87 * g + 113 * b + 128) >> 8) + 128;
+    let v = ((112 * r - 102 * g - 10 * b + 128) >> 8) + 128;
+    (u.clamp(0, 255) as u8, v.clamp(0, 255) as u8)
+}
+
+/// Converte `src` (BGRA, `pitch` bytes por linha) para NV12 em `out`.
+/// Devolve o tamanho da imagem gerada. `out` é redimensionado conforme preciso.
+pub fn bgra_to_nv12(src: &[u8], pitch: usize, src_w: u32, src_h: u32, scale: u32, out: &mut Vec<u8>) -> (u32, u32) {
+    let scale = scale.clamp(1, 2) as usize;
+    let (w, h) = output_size(src_w, src_h, scale as u32);
+    let (wu, hu) = (w as usize, h as usize);
+    out.resize(wu * hu * 3 / 2, 0);
+    if wu == 0 || hu == 0 || src.len() < pitch * (hu * scale - 1) + wu * scale * 4 {
+        return (0, 0);
+    }
+    let (y_plane, uv_plane) = out.split_at_mut(wu * hu);
+
+    // Lê um pixel de saída (média 2x2 quando reduzindo).
+    let px = |x: usize, y: usize| -> (i32, i32, i32) {
+        if scale == 1 {
+            let i = y * pitch + x * 4;
+            (src[i + 2] as i32, src[i + 1] as i32, src[i] as i32)
+        } else {
+            let a = (2 * y) * pitch + (2 * x) * 4;
+            let b = a + pitch;
+            let r = src[a + 2] as i32 + src[a + 6] as i32 + src[b + 2] as i32 + src[b + 6] as i32;
+            let g = src[a + 1] as i32 + src[a + 5] as i32 + src[b + 1] as i32 + src[b + 5] as i32;
+            let bl = src[a] as i32 + src[a + 4] as i32 + src[b] as i32 + src[b + 4] as i32;
+            ((r + 2) >> 2, (g + 2) >> 2, (bl + 2) >> 2)
+        }
+    };
+
+    for y in (0..hu).step_by(2) {
+        let (row0, row1) = y_plane[y * wu..(y + 2) * wu].split_at_mut(wu);
+        let uv_row = &mut uv_plane[(y / 2) * wu..(y / 2 + 1) * wu];
+        for x in (0..wu).step_by(2) {
+            let p00 = px(x, y);
+            let p01 = px(x + 1, y);
+            let p10 = px(x, y + 1);
+            let p11 = px(x + 1, y + 1);
+            row0[x] = luma(p00.0, p00.1, p00.2);
+            row0[x + 1] = luma(p01.0, p01.1, p01.2);
+            row1[x] = luma(p10.0, p10.1, p10.2);
+            row1[x + 1] = luma(p11.0, p11.1, p11.2);
+            let r = (p00.0 + p01.0 + p10.0 + p11.0 + 2) >> 2;
+            let g = (p00.1 + p01.1 + p10.1 + p11.1 + 2) >> 2;
+            let b = (p00.2 + p01.2 + p10.2 + p11.2 + 2) >> 2;
+            let (u, v) = chroma(r, g, b);
+            uv_row[x] = u;
+            uv_row[x + 1] = v;
+        }
+    }
+    (w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid(w: u32, h: u32, pitch: usize, bgra: [u8; 4]) -> Vec<u8> {
+        let mut v = vec![0u8; pitch * h as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                v[y * pitch + x * 4..y * pitch + x * 4 + 4].copy_from_slice(&bgra);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn sizes_are_even_and_scaled() {
+        assert_eq!(output_size(1920, 1080, 1), (1920, 1080));
+        assert_eq!(output_size(3840, 2160, 2), (1920, 1080));
+        assert_eq!(output_size(1365, 767, 1), (1364, 766));
+        assert_eq!(output_size(1365, 767, 2), (682, 382));
+    }
+
+    #[test]
+    fn black_white_and_red_match_bt709_limited_range() {
+        let mut out = Vec::new();
+        // Pitch maior que a largura, como a GPU costuma entregar.
+        let pitch = 4 * 4 + 16;
+        let (w, h) = bgra_to_nv12(&solid(4, 2, pitch, [0, 0, 0, 255]), pitch, 4, 2, 1, &mut out);
+        assert_eq!((w, h, out.len()), (4, 2, 12));
+        assert!(out[..8].iter().all(|&y| y == 16));
+        assert!(out[8..].iter().all(|&c| c == 128));
+
+        bgra_to_nv12(&solid(4, 2, pitch, [255, 255, 255, 255]), pitch, 4, 2, 1, &mut out);
+        assert!(out[..8].iter().all(|&y| y == 235));
+        assert!(out[8..].iter().all(|&c| c == 128));
+
+        bgra_to_nv12(&solid(4, 2, pitch, [0, 0, 255, 255]), pitch, 4, 2, 1, &mut out);
+        // BT.709: vermelho puro -> Y ~ 63, U ~ 102, V ~ 240.
+        assert!(out[..8].iter().all(|&y| (62..=64).contains(&y)), "{:?}", &out[..8]);
+        assert!((101..=103).contains(&out[8]) && (239..=241).contains(&out[9]), "{:?}", &out[8..]);
+    }
+
+    #[test]
+    fn downscale_averages_2x2_blocks() {
+        // 4x4: metade de cima branca, de baixo preta -> 2x2 com linhas 235 e 16.
+        let pitch = 16;
+        let mut src = solid(4, 4, pitch, [0, 0, 0, 255]);
+        src[..2 * pitch].fill(255);
+        let mut out = Vec::new();
+        assert_eq!(bgra_to_nv12(&src, pitch, 4, 4, 2, &mut out), (2, 2));
+        assert_eq!(&out[..4], &[235, 235, 16, 16]);
+    }
+
+    #[test]
+    fn short_buffer_is_refused_without_panicking() {
+        let mut out = Vec::new();
+        assert_eq!(bgra_to_nv12(&[0u8; 10], 16, 4, 4, 1, &mut out), (0, 0));
+    }
+}

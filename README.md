@@ -1,19 +1,19 @@
 # Play Together Anywhere
 
-**Versão: v0.2.1** (Etapa 2: celular como controle). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+**Versão: v0.4.1** (Etapa 4: transmitir a janela do jogo e o som para vários amigos ao mesmo tempo, em qualquer sentido, com as manetes de quem assiste controlando o jogo). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
 
 ## Propósito
 
 Play Together Anywhere é um projeto open-source para jogar junto com amigos em qualquer lugar, sem depender de contas em serviços centralizados. Cada pessoa tem uma identidade que existe só no próprio computador. Ela tem o formato `Nick#4821` e é ligada a um par de chaves criptográficas.
 
-O app transforma até 4 celulares em controles para o PC. Para o jogo, cada celular aparece como um controle com fio comum: um Xbox 360 ou, se você preferir, um DualShock 4 (PlayStation).
+O app transforma até 4 celulares em controles para o PC. Para o jogo, cada celular aparece como um controle com fio comum: um Xbox 360 ou, se você preferir, um DualShock 4 (PlayStation). Desde a v0.3.0, um amigo também pode entrar na sua sala com o app dele: você manda um convite, o `Nick#ID` dele aparece no seu PC e você escolhe **Aceitar** ou **Recusar**. Desde a v0.4, depois de conectados, qualquer um pode transmitir a janela do jogo e o som para os outros (até 8 amigos ao mesmo tempo), e quem assiste joga com as manetes ligadas ao próprio PC.
 
 ## ⬇️ Baixar e instalar (para quem só quer usar)
 
 Você não precisa instalar Node, Rust nem nada de programação.
 
 1. Abra a página **[Releases](../../releases/latest)** do projeto.
-2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.2.1_x64-setup.exe`**.
+2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.4.1_x64-setup.exe`**.
 3. Dê dois cliques no arquivo baixado e siga o instalador.
    - Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo**. O aviso aparece porque o app ainda não tem assinatura digital paga.
 4. Abra o **Play Together Anywhere** pelo menu Iniciar.
@@ -21,14 +21,61 @@ Você não precisa instalar Node, Rust nem nada de programação.
 
 | Arquivo | Para quem |
 | --- | --- |
-| `Play Together Anywhere_0.2.1_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
-| `Play Together Anywhere_0.2.1_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
-| `Play Together Anywhere 0.2.1 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
+| `Play Together Anywhere_0.4.1_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
+| `Play Together Anywhere_0.4.1_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
+| `Play Together Anywhere 0.4.1 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
 | `SHA256SUMS.txt` | Opcional: confere se o download não foi corrompido |
 
-Requisitos: Windows 10 ou 11, 64 bits.
+Requisitos: Windows 10 ou 11, 64 bits. Para transmitir a tela com pouco atraso, uma placa de vídeo com codificador H.264 (NVIDIA GTX 600 ou mais nova, Intel HD Graphics 4000 ou mais nova, AMD Radeon HD 7000 ou mais nova). Sem ela, o app usa o codificador por software do Windows, que pesa mais na CPU.
 
-Quem já usa a v0.2.0 pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada.
+Quem já usa a v0.2.x, a v0.3.0 ou a v0.4.0 pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Todos os PCs precisam estar na v0.4.1 para transmitir e assistir**: a v0.4.1 mudou as mensagens da transmissão e não conversa com a v0.4.0.
+
+## Novidades da v0.4.1
+
+- **Escolher a janela.** Ao clicar em **📺 Transmitir**, você escolhe a janela do jogo numa lista. Antes, a v0.4.0 transmitia sempre a tela inteira.
+- **Vários amigos ao mesmo tempo.** Na mesma janela, você marca para quem transmitir (até 8). A imagem é capturada e codificada uma vez só; cada amigo recebe a própria cópia e controla o jogo com os próprios slots.
+- **Esc não tira mais você da transmissão.** Ele só minimiza o player, e o botão **▶ Voltar à transmissão** traz a imagem de volta na hora. **Sair da transmissão** agora é um botão separado, e mesmo depois de sair dá para voltar enquanto o amigo transmitir.
+- **Reconectar.** Se a conexão cair, o player oferece **↻ Reconectar**.
+- **Convidar durante a transmissão.** O painel mostra quem está assistindo, quem saiu e quem ainda não foi convidado, com os botões **Convidar** e **Convidar de novo**.
+- **Correção:** o painel passava para **Ao vivo** um instante depois do primeiro quadro já ter sido enviado; agora o aviso vem antes.
+
+## Recursos da transmissão (v0.4)
+
+- **Transmitir uma janela para vários amigos ao mesmo tempo.** No painel **Transmissão de tela**, o botão **📺 Transmitir** abre uma janela em que você escolhe **o que** transmitir (a janela do jogo ou a tela inteira) e **para quem** (um ou mais amigos conectados). Funciona nos dois sentidos: o dono da sala transmite para os amigos, e um amigo pode transmitir para os outros.
+- **Só a janela escolhida.** Com uma janela escolhida, só ela vai para os amigos, mesmo se outra janela (WhatsApp, navegador, notificações) ficar por cima dela.
+- **Só para quem já foi autorizado.** A transmissão só pode ser oferecida a um par que já passou pelo convite e pela aprovação do Nick#ID (ou que é confiável). Quem recebe vê o aviso "Fulano quer transmitir para você" e escolhe **Assistir** ou **Recusar**.
+- **Saiu sem querer? Volta.** **Esc** só minimiza o player: a conexão continua aberta e o botão **▶ Voltar à transmissão** traz a imagem de volta na hora. Mesmo depois de **Sair da transmissão**, dá para voltar enquanto o amigo estiver transmitindo.
+- **Captura de baixa latência.** Uma janela é capturada com **Windows Graphics Capture**; a tela inteira, com **DXGI Desktop Duplication**. Os dois leem a imagem que o Windows compõe, então funcionam com jogos DirectX, Vulkan e OpenGL e com emuladores, sem mexer no processo do jogo.
+- **Vídeo H.264 pela placa de vídeo.** O app usa o codificador de hardware da GPU (NVENC, Quick Sync ou AMF) pelo Media Foundation do Windows. Se a GPU não tiver codificador, usa o codificador por software do Windows. O painel mostra qual está em uso.
+- **Som do sistema em Opus.** Tudo o que sai nas caixas ou no fone do PC que transmite (WASAPI em modo loopback) vai junto, codificado em Opus a 48 kHz, estéreo.
+- **Player em tela cheia.** Quem assiste vê a tela do amigo em tela cheia, com métricas discretas opcionais no canto (**F2**): FPS, latência estimada em ms e modo **LAN** ou **Internet**.
+- **As suas manetes controlam o jogo do amigo.** Até 4 manetes ligadas ao PC de quem assiste viram controles virtuais no PC que transmite (um slot P1–P4 para cada uma), pelo mesmo ViGEmBus dos celulares.
+
+**Limitações da v0.4.1:**
+
+- O cursor do mouse não aparece na transmissão. Na opção **Tela inteira**, só o monitor principal.
+- Um PC transmite uma coisa por vez (para até 8 amigos) e assiste a um amigo por vez.
+- A imagem é codificada uma vez para todos: se um dos amigos estiver pela Internet, todos recebem a qualidade da Internet. O upload cresce com o número de amigos (veja [Qualidade e banda](#4-qualidade-e-banda)). O app ainda não reduz a taxa sozinho quando a Internet fica lenta.
+- Uma janela minimizada não manda imagem nova (os amigos veem o último quadro) até você restaurá-la.
+- Só as manetes vão para o PC que transmite. Teclado e mouse de quem assiste não são enviados.
+- A captura e a codificação só existem no Windows. Num PC com Linux ou macOS (modo de desenvolvimento) dá para assistir, mas não para transmitir.
+- Ainda não foi testado com dois PCs reais nem com jogos de verdade. O teste automático de ponta a ponta (captura real, dois receptores no mesmo PC) mostrou imagem e som chegando aos dois; veja [Testes](#testes-do-backend).
+
+## Novidades da v0.3.0
+
+- **Convidar amigo.** O botão **🤝 Convidar amigo** gera um link (e um QR Code) de convite. Cada convite vale por 10 minutos e para uma entrada.
+- **Aprovação pelo Nick#ID.** Quando o amigo pede para entrar, o app dele envia o `Nick#ID` assinado com a chave dele. No seu PC aparece um cartão com o Nick#ID, a impressão digital da chave e os botões **Aceitar** e **Recusar**.
+- **Amigos confiáveis.** Ao aceitar, você pode marcar **Confiar neste amigo**. Da próxima vez ele entra sem cartão. A lista fica no seu PC e você remove quem quiser.
+- **Rede local primeiro (LAN Direta).** O app do amigo procura o seu PC na rede local. Se encontrar, conecta direto pelo IP local e mostra o indicador verde **LAN Direta**.
+- **Internet P2P.** Se os dois estiverem em redes diferentes, a conexão passa a ser ponta a ponta (WebRTC), com servidores STUN públicos, e mostra **Internet P2P**. Servidor TURN é opcional.
+- **Indicador em cada jogador.** O painel **Jogadores** mostra o tipo de conexão (**LAN Direta** ou **Internet P2P**) dos amigos.
+
+**Limitações da v0.3.0:**
+
+- Pela Internet, o amigo precisa enviar um **código de resposta** ao dono do PC, que o cola no app (não há servidor de sinalização). Na rede local não precisa de nada disso.
+- O amigo usa o app no computador dele e controla com uma manete ligada a ele (layout padrão). Ainda não há controle por toque na tela do app.
+- A conexão pela Internet foi testada com dois pares WebRTC no mesmo PC. Atravessar roteadores reais (STUN) e o uso de TURN ainda não foram testados em redes diferentes.
+- A interface nova (cartão Aceitar/Recusar, janela de convite, painel do amigo) foi compilada e checada por tipos, mas ainda não foi aberta numa janela do app em execução.
 
 ## Novidades da v0.2.1
 
@@ -37,6 +84,7 @@ Quem já usa a v0.2.0 pode instalar por cima. A identidade (`Nick#ID`) fica no c
 - **Tema claro ou escuro no celular**, com o botão **🌙 Escuro** / **☀️ Claro** no topo.
 - **Cores iguais no PC e no celular.** O modo claro ficou com fundo creme, mais confortável para os olhos. No modo escuro do celular, os botões ganharam contorno vermelho. No modo PlayStation, os destaques ficam azuis.
 - **Correção:** a tela não pisca mais ao segurar RB ou L3, e o braço de baixo do D-Pad responde em toda a área.
+- **Manetes Bluetooth com os botões certos.** Os botões da manete ligada ao celular agora correspondem aos da tela. Há perfis prontos (inclusive para a Ace Pocket/AceGamer no modo Switch) e uma **calibração** que funciona com qualquer manete.
 
 ## Recursos da v0.2.0
 
@@ -45,6 +93,200 @@ Quem já usa a v0.2.0 pode instalar por cima. A identidade (`Nick#ID`) fica no c
 - **Até 4 jogadores (P1 a P4).** O painel **Jogadores** mostra os celulares conectados em tempo real. Você pode trocar a ordem dos jogadores ou desconectar um celular.
 - **Controle Xbox completo na tela:** A, B, X, Y, LB, RB, LT, RT, Start, Select, D-Pad (com diagonais), dois analógicos e os cliques L3/R3. Vários dedos ao mesmo tempo funcionam, e o celular vibra ao apertar um botão (se o aparelho permitir).
 - **Manete física no celular.** Se você ligar uma manete Bluetooth ou USB no celular, os botões da tela somem e os comandos da manete vão para o PC. Ao desligar a manete, os botões da tela voltam.
+
+---
+
+## Passo a passo: jogar com um amigo (Nick#ID)
+
+Aqui o amigo usa o **app Play Together Anywhere no computador dele**, não o navegador do celular. Os dois precisam ter criado uma identidade (`Nick#ID`) na primeira abertura. O PC de quem recebe (o **host**) é o que roda o jogo e precisa do ViGEmBus (veja [Antes da primeira vez](#antes-da-primeira-vez-só-no-windows-uma-vez-só)).
+
+### 1. Convidar um amigo (no PC do host)
+
+1. Clique em **🤝 Convidar amigo** e depois em **Criar convite**.
+2. Copie o **link** (começa com `pta1:`) com o botão **Copiar link** e mande ao amigo por mensagem. O QR Code mostra o mesmo link.
+3. O convite vale por **10 minutos** e para **uma entrada**. Para outro amigo, use **Novo convite**. Para anular um convite, use **Cancelar convite**.
+4. Se o PC conseguiu falar com os servidores STUN, a janela mostra que a conexão pela **Internet** está disponível. Se não conseguiu, o convite só funciona para quem estiver na mesma rede local.
+
+### 2. Entrar na sala (no PC do amigo)
+
+1. No painel **Entrar na sala de um amigo**, cole o link e clique em **Entrar**.
+2. O app mostra o que está fazendo: procura o PC na rede local, conecta e aguarda a aprovação.
+3. Depois de aceito, aparece o seu número de jogador (por exemplo **P2**) e o indicador do tipo de conexão.
+4. Para jogar, ligue uma manete ao computador do amigo (USB ou Bluetooth) e aperte um botão. O app envia os comandos dela ao PC do host. Só funcionam manetes que o navegador reconhece com o layout padrão, como as de Xbox e PlayStation.
+5. Para sair, clique em **Sair da sala**.
+
+### 3. Aceitar ou recusar (no PC do host)
+
+Quando o amigo pede para entrar, um cartão aparece no canto superior direito do app:
+
+- **Nick#ID** do amigo, por exemplo `Ana#4821`;
+- **Impressão digital** (os 16 primeiros caracteres da chave pública dele). Se você quiser ter certeza de que é a pessoa certa, peça a ele que leia a impressão digital que aparece em **Sua identidade**;
+- o indicador **LAN Direta** ou **Internet P2P**;
+- a caixa **Confiar neste amigo** (desligada por padrão).
+
+Clique em **Aceitar** para liberar um slot ao amigo ou em **Recusar** para barrá-lo. Você tem 2 minutos para decidir. Passado esse tempo, o pedido é recusado sozinho. Recusar não gasta o convite: o link continua valendo até acabar o prazo.
+
+O Nick#ID só aparece depois que o app confere a assinatura criptográfica dele. Quem tenta usar o Nick#ID de outra pessoa, sem ter a chave dela, é barrado antes de o cartão aparecer.
+
+### 4. Amigos confiáveis (reconexão rápida)
+
+- Se você marcar **Confiar neste amigo** ao aceitar, o Nick#ID e a chave dele ficam salvos no seu PC, no painel **Amigos confiáveis**. Nas próximas vezes ele entra **sem cartão**. A assinatura é conferida em toda conexão.
+- Um amigo confiável que está na **mesma rede local** pode usar o botão **Reconectar** da lista **Salas em que você já entrou** e entrar sem novo convite.
+- Pela **Internet** é preciso um convite novo a cada vez, porque a conexão ponta a ponta precisa de uma nova troca de códigos (veja abaixo). O cartão de aprovação não aparece se ele for confiável.
+- Para tirar alguém da lista, clique em **Remover**. Também é possível apagar o arquivo `trust.json` (veja [Onde ficam os dados](#onde-ficam-os-dados)).
+
+### 5. Como o app escolhe entre rede local e Internet
+
+Ao usar um convite, o app do amigo tenta nesta ordem:
+
+1. **LAN Direta (indicador verde).** O app envia uma pergunta por **UDP broadcast** (porta 47810) na rede local: "quem tem este convite?". Se o PC do host estiver na mesma rede, ele responde com a porta do servidor. O app do amigo conecta direto pelo IP local, sem passar pela Internet. A pergunta leva só um resumo (hash) do convite, não o convite.
+2. **Internet P2P.** Se ninguém responder em cerca de 2 segundos, o app usa **WebRTC**: os dois PCs descobrem o endereço público de cada um com **servidores STUN públicos** e se conectam ponta a ponta. Tudo é criptografado pelo WebRTC.
+
+Como o app não usa nenhum servidor nosso, os dois lados trocam os dados da conexão **à mão**, uma vez:
+
+1. O link do convite já traz os dados do host (a "oferta").
+2. O app do amigo gera um **código de resposta** (começa com `pta1a:`) e mostra na tela. O amigo clica em **Copiar código** e envia ao host.
+3. O host cola o código na janela **Convidar amigo**, em **Código de resposta do amigo**, e clica em **Conectar**.
+4. A conexão se completa e o cartão de aprovação aparece, igual ao caso da rede local.
+
+O convite pela Internet funciona com a maioria dos roteadores domésticos. Alguns tipos de rede (por exemplo, algumas redes de operadoras de celular e redes corporativas) bloqueiam a conexão direta. Nesses casos use um servidor **TURN**, que repassa o tráfego quando a conexão direta falha (veja a seção a seguir).
+
+### 6. Configurar um servidor TURN (opcional)
+
+Sem configuração, o app usa apenas STUN público (`stun.l.google.com`, `stun1.l.google.com` e `stun.cloudflare.com`). Para usar o seu STUN ou TURN, crie o arquivo `network.json` na pasta de dados do app (veja [Onde ficam os dados](#onde-ficam-os-dados)) **no PC do host e no do amigo**:
+
+```json
+{
+  "stunServers": ["stun:stun.l.google.com:19302"],
+  "turnServers": [
+    {
+      "urls": ["turn:turn.exemplo.com:3478"],
+      "username": "usuario",
+      "credential": "senha"
+    }
+  ]
+}
+```
+
+- Todos os campos são opcionais. Um campo ausente usa o padrão. `"stunServers": []` desliga o STUN.
+- Só endereços que começam com `stun:` ou `stuns:` (STUN) e `turn:` ou `turns:` (TURN) são aceitos. Entradas inválidas são ignoradas.
+- O arquivo é lido a cada convite criado ou usado. Não precisa reiniciar o app.
+- **A senha do TURN fica em texto puro nesse arquivo.** Use uma credencial só para este fim, de preferência temporária.
+- Um servidor TURN enxerga o volume e os horários do tráfego, mas não o conteúdo, que continua criptografado de ponta a ponta.
+
+### Onde ficam os dados
+
+Na pasta de dados do app: no Windows, `%APPDATA%\org.playtogetheranywhere.app\`.
+
+| Arquivo | Conteúdo |
+| --- | --- |
+| `trust.json` | Amigos confiáveis (para o host) e salas conhecidas (para o amigo). Só tem nomes e chaves públicas, nada secreto. |
+| `network.json` | Opcional. Servidores STUN e TURN. |
+
+A chave privada do `Nick#ID` continua só no cofre do Windows (veja [Observações](#observações)).
+
+### Problemas comuns ao convidar amigos
+
+| Problema | O que fazer |
+| --- | --- |
+| "Este convite expirou" | O convite vale por 10 minutos. Crie um novo. |
+| "Convite inválido, usado ou expirado" | Cada convite vale para uma entrada. Crie outro, ou o host cancelou este. |
+| "Não encontrei o PC na rede local e este convite não permite conexão pela Internet" | O PC do host não conseguiu falar com os servidores STUN quando criou o convite (sem Internet ou bloqueado por firewall). Peça um convite novo depois de resolver isso. |
+| O app do amigo mostra "Envie o código de resposta" e fica parado | É o passo da Internet P2P. Envie o código ao host e peça que ele o cole em **Convidar amigo**. O código expira em 5 minutos. |
+| A conexão pela Internet não completa | Provavelmente o roteador de um dos lados bloqueia a conexão direta. Configure um servidor TURN nos dois PCs. |
+| Os dois estão na mesma casa, mas aparece **Internet P2P** | A rede bloqueia o broadcast entre aparelhos (rede de visitantes, roteadores com "isolamento de clientes"), ou o Windows bloqueou a porta UDP 47810. Permita o app em **Redes privadas** no Firewall do Windows. |
+| "O PC que respondeu não é o do convite" | A identidade do PC que respondeu não bate com a do convite. Não tente de novo com esse link. Confirme com o host. |
+| "A assinatura do Nick#ID não confere" | O app do amigo enviou dados adulterados ou de outra versão. Atualize os dois para a mesma versão. |
+| "Você precisa de um convite para entrar nesta sala" | Você não está na lista de confiáveis do host. Peça um convite. |
+| Nada acontece ao apertar botões da manete | Com a janela do app em foco, aperte um botão na manete: o navegador só libera a manete depois do primeiro botão. Use uma manete com layout padrão (Xbox, PlayStation). |
+
+---
+
+## Passo a passo: transmitir o jogo para os amigos (v0.4.1)
+
+Quem **transmite** é o PC onde o jogo está rodando. Quem **assiste** vê o jogo em tela cheia e joga com as manetes ligadas ao próprio PC. Uma transmissão pode ir para vários amigos ao mesmo tempo, cada um da sua casa. Não importa quem é o dono da sala: qualquer um pode transmitir.
+
+### Antes de transmitir
+
+1. **Os PCs precisam estar conectados pelo app**, como na seção anterior: você convidou cada amigo (**um convite por amigo**), e eles entraram e foram aceitos (ou são confiáveis). Os amigos conectados aparecem no painel **Transmissão de tela**.
+2. **No PC que transmite, instale o ViGEmBus** (veja [Antes da primeira vez](#antes-da-primeira-vez-só-no-windows-uma-vez-só)). Sem ele a imagem chega, mas as manetes de quem assiste não controlam o jogo.
+3. **Rode o jogo em tela cheia sem borda ("Borderless") ou em janela**, se o jogo oferecer. No Windows 10 e 11 a tela cheia exclusiva também costuma funcionar, mas a troca de modo pode pausar a imagem por um instante.
+4. Na primeira transmissão, o Windows pode perguntar se o app pode usar a rede. Marque **Redes privadas** (e **Redes públicas**, se for transmitir pela Internet numa rede marcada como pública) e clique em **Permitir acesso**.
+
+### 1. Começar a transmitir (no PC do jogo)
+
+1. Abra o jogo (ou o emulador).
+2. No painel **Transmissão de tela**, clique em **📺 Transmitir**.
+3. **Escolha o que transmitir.** A lista mostra as janelas abertas, com o nome do programa (por exemplo `RetroArch.exe`). Clique na janela do jogo. Se ele não aparecer, clique em **↻ Atualizar lista**. A opção **🖥️ Tela inteira** transmite o monitor principal todo, inclusive notificações e outras janelas.
+4. **Escolha para quem.** Todos os amigos conectados já vêm marcados; desmarque quem não deve assistir. A janela mostra o upload estimado.
+5. Clique em **📺 Transmitir**.
+
+O painel mostra **🔴 Ao vivo**, a janela transmitida, a resolução, o codificador (por exemplo `NVIDIA H.264 Encoder MFT (GPU)`) e a situação de cada amigo: **convidado**, **conectando…**, **assistindo** ou **saiu**.
+
+- **Convidar mais alguém** durante a transmissão: clique em **Convidar** ao lado do amigo (precisa estar conectado à sala). Para quem saiu, **Convidar de novo**.
+- **Encerrar para todos:** **⏹ Parar transmissão**. A transmissão também acaba se você fechar a janela transmitida.
+- Se um amigo sair ou cair, a transmissão continua para os outros.
+
+Só a janela escolhida vai para os amigos, sem o cursor do mouse, mesmo se outra janela ficar por cima. O **som** vai inteiro: tudo o que o PC toca (inclusive avisos de outros programas). Silencie o que você não quer que eles ouçam.
+
+### 2. Assistir (no PC do amigo)
+
+1. Aparece no canto da tela o aviso **"Fulano#1234 quer transmitir para você"**.
+2. Clique em **Assistir** para abrir o player em tela cheia, ou em **Recusar**.
+3. Ligue as manetes (USB ou Bluetooth) e **aperte um botão em cada uma**: o app só enxerga uma manete depois do primeiro botão. A barra de baixo mostra quantas manetes estão ligadas.
+4. Cada manete vira um jogador no PC de quem transmite: a primeira ocupa um slot (P1–P4), a segunda outro. São 4 slots no total, somando os de todos os amigos e celulares. Se você já está na sala como jogador, a primeira manete continua no mesmo slot.
+5. Se o som não começar, clique em **🔊 Ativar som**.
+
+| Tecla ou botão | O que faz |
+| --- | --- |
+| **F2** ou **Métricas** | Liga ou desliga as métricas no canto superior esquerdo. A escolha fica salva |
+| **Esc** ou **Minimizar** | **Esconde** o player sem sair: a conexão continua, as suas manetes param de mandar comandos (o seu personagem fica parado) e o som continua tocando |
+| **▶ Voltar à transmissão** | Aparece embaixo da tela e no painel enquanto o player estiver minimizado. Traz a imagem de volta na hora, em tela cheia |
+| **Sair da transmissão** | Fecha a conexão. Enquanto o amigo continuar transmitindo, o painel mostra **▶ Voltar à transmissão** para entrar de novo (leva alguns segundos para reconectar) |
+| **↻ Reconectar** | Aparece se a conexão cair. Pede uma conexão nova a quem transmite |
+| Mexer o mouse | Mostra a barra de baixo (ela some sozinha depois de 2,5 s) |
+
+Só as manetes vão para o PC de quem transmite. O teclado e o mouse continuam no seu PC.
+
+### 3. O que as métricas mostram
+
+| Métrica | Significado |
+| --- | --- |
+| **FPS** | Quadros por segundo que chegam e são mostrados. A transmissão vai até 60 FPS. Com a tela parada (um menu sem animação), o FPS cai, porque só são enviados quadros novos |
+| **ms** | Atraso estimado entre a tela do amigo e a sua: metade da ida e volta da rede, mais o tempo de espera no buffer de recepção, mais a decodificação. Não inclui a captura e a codificação no outro PC (alguns ms com GPU) |
+| **LAN** / **Internet** / **Internet (TURN)** | Por onde a imagem está passando: direto pela rede local, pela Internet ponta a ponta ou por um servidor TURN |
+| Resolução, **RTT** e **perdas** | Tamanho da imagem recebida, ida e volta da rede em ms e pacotes de vídeo perdidos no último segundo |
+
+### 4. Qualidade e banda
+
+| Rota | Vídeo | Áudio | Resolução |
+| --- | --- | --- | --- |
+| Rede local | H.264, 20 Mbit/s, até 60 FPS | Opus, 128 kbit/s | Tela inteira até 2560 px de largura. Acima disso (4K), metade |
+| Internet | H.264, 8 Mbit/s, até 60 FPS | Opus, 96 kbit/s | Até 1920 px de largura. Acima disso, metade |
+
+- A rota vem da conexão com cada amigo: **LAN Direta** usa a qualidade da rede local. Como a imagem é codificada uma vez para todos, **se pelo menos um amigo estiver pela Internet, todos recebem a qualidade da Internet**.
+- **Cada amigo recebe a própria cópia**, então o upload de quem transmite soma todos: 3 amigos pela Internet são **cerca de 25 Mbit/s de upload**. Com menos, a imagem trava e as métricas mostram perdas. Nesse caso, transmita para menos amigos ou use cabo de rede.
+- A captura e a codificação acontecem uma vez só, não importa quantos amigos assistem: a CPU e a GPU não pesam mais com cada amigo.
+- O vídeo e o som vão direto de um PC para o outro, criptografados pelo WebRTC (DTLS-SRTP). Os mesmos STUN e TURN de `network.json` são usados (veja [Configurar um servidor TURN](#6-configurar-um-servidor-turn-opcional)).
+
+### Problemas comuns na transmissão
+
+| Problema | O que fazer |
+| --- | --- |
+| O botão **📺 Transmitir** está apagado | Nenhum amigo está conectado agora. Entre na sala do amigo (ou convide-o) de novo. |
+| O jogo não aparece na lista de janelas | Clique em **↻ Atualizar lista**. Janelas minimizadas aparecem marcadas: restaure o jogo antes. Se ainda não aparecer, use **Tela inteira**. |
+| Os amigos veem a janela preta ou parada | Alguns jogos em tela cheia exclusiva não entregam imagem para a captura de janela. Mude o jogo para **Borderless** (tela cheia sem borda) ou transmita a **Tela inteira**. |
+| "A janela transmitida foi fechada" | O jogo foi fechado ou reiniciado. Abra o jogo de novo e comece outra transmissão. |
+| "Não foi possível capturar a tela" | Outro programa pode estar usando a captura da tela (alguns gravadores fazem isso), ou a tela está bloqueada. Feche o outro programa, desbloqueie o PC e tente de novo. |
+| Apertei Esc e o jogo sumiu | O player só foi minimizado. Clique em **▶ Voltar à transmissão**, embaixo da tela ou no painel. |
+| A imagem congela por um instante ao abrir o jogo ou mudar a resolução | É a troca de modo de vídeo. A captura volta sozinha. Use o jogo em **Borderless** para evitar. |
+| Aparece "(software)" ao lado do codificador | A placa de vídeo não tem codificador H.264 ou o driver não o oferece ao Windows. Atualize o driver da placa de vídeo. Enquanto isso, a transmissão funciona, mas usa mais CPU. |
+| "Transmitindo sem som" | O Windows não tem uma saída de som ativa. Ligue as caixas ou o fone e transmita de novo. |
+| O player fica em "Conectando…" ou mostra "A conexão com o PC do amigo falhou" | Pela Internet, o roteador de um dos lados pode bloquear a conexão direta. Configure um servidor TURN nos dois PCs. Na rede local, confira se o Firewall do Windows permitiu o app. |
+| A imagem chega, mas as manetes não fazem nada no jogo | Instale o ViGEmBus no PC que transmite. Veja também se o painel **Jogadores** dele tem slot livre (são 4 no total, somando celulares e amigos). Alguns jogos só detectam controles conectados antes de abrir. Com o player minimizado, as manetes não mandam comandos. |
+| As manetes controlam o jogo duas vezes ou no slot errado | Saia da transmissão e volte. O app solta os botões ao minimizar e ao sair. |
+| "O amigo já está assistindo outra transmissão" | Cada PC assiste a uma transmissão por vez. O amigo precisa sair da outra antes. |
+| Muito atraso pela Internet | Veja o **RTT** nas métricas. Acima de 80 ms, o atraso vem da distância ou da rede, não do app. Feche downloads e streaming nos dois PCs. |
 
 ---
 
@@ -124,7 +366,47 @@ Se alguém errar o código 5 vezes, o PC troca o código automaticamente. Basta 
 1. Com o controle já aberto no celular, ligue a manete no celular (pareamento Bluetooth nas configurações do celular, ou cabo USB-OTG).
 2. **Aperte qualquer botão da manete.** O navegador só avisa a página depois do primeiro botão apertado.
 3. Os botões da tela somem e aparece "Manete conectada". A partir daí, a manete controla o jogo no PC.
-4. Ao desligar a manete, os botões da tela voltam sozinhos.
+4. **Confira os botões.** Embaixo de "Perfil de botões", a linha "Apertado agora" mostra qual botão da tela cada botão da manete está acionando. O botão de baixo da manete deve aparecer como **A** (ou **✕** no modo PlayStation).
+5. Ao desligar a manete, os botões da tela voltam sozinhos.
+
+#### Se os botões da manete saírem trocados
+
+Muitas manetes Bluetooth (principalmente as pequenas, com botões no estilo do Nintendo Switch) avisam os botões numa ordem diferente da padrão. Há duas soluções, e as duas ficam salvas no celular para essa manete:
+
+- **Escolher um perfil pronto.** Em **Perfil de botões**, escolha:
+  - **Layout Switch / Ace Pocket**: para manetes com A à direita e B embaixo, como a Ace Pocket (AceGamer) no modo N-S. O app já escolhe este perfil sozinho quando o nome da manete contém "AceGamer" ou "Ace Pocket".
+  - **HID genérico (Android/Linux)** ou **DirectInput genérico**: para manetes que o navegador não reconhece.
+  - **Padrão (W3C)**: para voltar ao normal.
+- **Calibrar (funciona com qualquer manete).**
+  1. Toque em **Calibrar / Remapear** e não toque na manete enquanto aparecer "Medindo o repouso…" (meio segundo).
+  2. O celular pede um botão de cada vez ("Aperte na manete o botão que deve ser A, o de baixo no losango"). Aperte o botão da manete que você quer para aquele botão da tela e solte.
+  3. Se a manete não tiver aquele botão (por exemplo, Home), toque em **Pular**.
+  4. No fim, aparece "Calibração salva" na lista de perfis. Os botões que você pulou continuam como estavam. Para desfazer, escolha outro perfil ou toque em **Esquecer esta manete**.
+
+#### Descobrir o que a manete envia (diagnóstico)
+
+No painel "Manete conectada" e na calibração, a linha **Diagnóstico** mostra, ao vivo, o que a manete está mandando para o celular:
+
+- `b8`, `b21`… são botões (o número é o índice que o navegador usa);
+- `a6=+1.00` é um eixo (gatilhos analógicos costumam aparecer assim);
+- "Sensores ignorados" são eixos de giroscópio ou acelerômetro, que mexem sozinhos.
+
+Aperte Select, Start, L2/ZL e R2/ZR, um de cada vez, e veja se aparece algo:
+
+- **Aparece:** calibre (veja abaixo) e o app passa a usar aquele índice.
+- **Aparece em "Outra manete":** a manete está se apresentando como dois dispositivos. Anote o que aparece e nos avise.
+- **Nada aparece:** o botão não está chegando ao navegador. O próprio celular usa o botão (por exemplo, Select como "Voltar") ou o navegador o descarta. Tente trocar o modo da manete (X-Input ↔ Switch/N-S), atualizar o Chrome ou usar outro navegador.
+
+#### Se só os gatilhos traseiros (L2/R2, ZL/ZR ou LT/RT) não funcionam
+
+1. Toque em **Calibrar só L2/R2 (ZL/ZR)**. Tudo o mais na manete continua como está.
+2. Aperte o gatilho traseiro **esquerdo** até o fim e **solte**. A tela mostra "Agora solte." enquanto você segura. O gatilho só é registrado depois de solto.
+3. Faça o mesmo com o gatilho traseiro **direito**.
+4. Confira em "Apertado agora": com os gatilhos soltos, nada deve aparecer.
+
+Funciona tanto com gatilhos que a manete envia como botão quanto com os que ela envia como eixo, inclusive os que ficam "ao contrário" (repouso em +1).
+
+Durante a calibração, nada é enviado ao jogo.
 
 Limitação: por segurança, alguns navegadores (Firefox, por exemplo) só liberam manetes físicas em páginas com HTTPS. Como a página do controle usa HTTP na rede local, nesses navegadores a manete física não é detectada; o controle avisa isso na parte de baixo da tela, e os botões de toque continuam funcionando. No Chrome para Android a detecção funciona.
 
@@ -153,6 +435,10 @@ No painel **Jogadores**:
 | O jogo não reage ao controle | Instale o ViGEmBus (veja acima). Alguns jogos só detectam controles conectados antes de abrir: conecte os celulares primeiro e depois abra o jogo. |
 | "Sala cheia" | Já há 4 celulares. Desconecte um no painel **Jogadores**. |
 | O jogo não reage depois de trocar Xbox/PlayStation | Volte ao menu do jogo ou reinicie o jogo. Alguns jogos só procuram controles quando abrem. |
+| Os gatilhos traseiros (L2/R2, ZL/ZR) da manete não respondem ou disparam sozinhos | Toque em **Calibrar só L2/R2 (ZL/ZR)** e aperte e solte cada gatilho. |
+| Select, Start ou os gatilhos não fazem nada, nem na calibração | Veja a linha **Diagnóstico** ao apertar o botão (veja "Descobrir o que a manete envia"). Se aparecer algo, calibre. Se nada aparecer, o celular ou o navegador não está repassando o botão. |
+| Os botões da manete física saem trocados | Escolha outro **Perfil de botões** ou toque em **Calibrar / Remapear** (veja "Se os botões da manete saírem trocados"). |
+| A manete física não é detectada | Aperte um botão da manete com a página aberta. Use o Chrome no Android. Se ainda assim não aparecer, o navegador não libera manetes nesta página (veja a limitação acima). |
 | "O PC não conseguiu trocar o tipo de controle" | Verifique se o ViGEmBus está instalado e atualizado. Enquanto isso, volte para **XInput (Xbox)**. |
 | O botão Xbox abre a Xbox Game Bar | Desative a Game Bar em **Configurações > Jogos > Xbox Game Bar**, ou use o modo **D-Input (PS)**. |
 
@@ -171,13 +457,58 @@ src-tauri/                   Backend (Rust, Tauri v2)
   src/controllers.rs         Pareamento, slots, prioridade do QR Code
   src/server.rs              Servidor HTTP/WebSocket na rede local
   controller/                Página do controle (HTML/CSS/JS puro, embutida no executável)
-  src/identity.rs            Identidade Nick#ID e cofre do SO (v0.1.0)
+    gamepad-map.js           Normalização de manetes físicas: perfis, calibração, sanitização
+  src/identity.rs            Identidade Nick#ID, assinatura Ed25519 e cofre do SO (v0.1.0; assinatura na v0.3.0)
+  src/auth.rs                Diálogo assinado de entrada por Nick#ID (v0.3.0)
+  src/invite.rs              Link de convite (pta1:) e código de resposta (pta1a:)
+  src/peers.rs               Host: convites, cartão Aceitar/Recusar, amigos confiáveis
+  src/friend.rs              Cliente: usar um convite, LAN primeiro e depois Internet
+  src/discovery.rs           Descoberta na LAN por UDP broadcast (porta 47810)
+  src/rtc.rs                 Internet P2P com WebRTC (STUN público, TURN opcional)
+  src/transport.rs           Canal comum a WebSocket (LAN) e WebRTC (Internet)
+  src/trust.rs               Pares confiáveis e salas conhecidas (trust.json)
+  src/stream/                Transmissão de tela e som (v0.4)
+    mod.rs                   Pares autorizados, transmissão com vários amigos, sair/voltar, comandos Tauri
+    media.rs                 Captura + codificação uma vez, trilhas H.264 e Opus compartilhadas
+    sender.rs                Uma conexão WebRTC por amigo e o canal "input" das manetes dele
+    capture_win.rs           Tela inteira (DXGI Desktop Duplication) e cópia GPU -> CPU
+    wgc_win.rs               Uma janela (Windows Graphics Capture) e a lista de janelas
+    convert.rs               BGRA -> NV12 (BT.709), com redução 2x opcional
+    encoder_win.rs           H.264 pelo Media Foundation: GPU primeiro, software depois
+    audio_win.rs             Som do sistema por WASAPI loopback
+    opus.rs                  Codificador Opus (unsafe-libopus, sem compilador C)
+    pacer.rs                 Quadros de áudio de 10 ms alinhados ao relógio
 ```
+
+Frontend novo da v0.3.0: `InviteDialog`, `JoinRequestCards` (o cartão Aceitar/Recusar), `FriendRoom`, `TrustedPeers` e `ConnectionBadge` (indicador LAN Direta / Internet P2P), em `src/components/`.
+
+Frontend novo da v0.4: `StreamPanel` (botão **Transmitir**, quem está assistindo, aviso **Assistir / Recusar** e **Voltar à transmissão**), `StreamSetupDialog` (escolher a janela e os amigos), `StreamPlayer` (tela cheia, métricas, minimizar, reconectar e envio das manetes), `useStream.ts` e `streamMetrics.ts`.
+
+### Transmissão de tela (v0.4.1)
+
+```
+PC que transmite                                                     PCs que assistem (1 a 8)
+Janela: Windows Graphics Capture ┐
+Tela:   DXGI Desktop Duplication ┴> BGRA -> NV12 -> H.264 (MFT GPU) ─┐   uma conexão WebRTC por amigo,
+WASAPI loopback -> PCM 48 kHz -> quadros de 10 ms -> Opus ───────────┼── as mesmas trilhas para todos ──> WebView2
+ViGEmBus <- hub de controles <- canal "input" de cada amigo <────────┘                     Gamepad API -> canal "input"
+```
+
+- **Sinalização pela sessão já autenticada.** Oferta (`streamOffer`), resposta (`streamAnswer`), saída (`streamLeave`), volta (`streamJoin`) e fim (`streamStop`) são mensagens JSON na mesma conexão em que o Nick#ID foi conferido (WebSocket na LAN ou canal de dados WebRTC na Internet). Um PC só aceita uma oferta que chega por uma sessão autenticada, e só oferece a uma delas. Não há servidor de sinalização nem código para colar.
+- **Nos dois sentidos.** As sessões dos dois lados (`peers.rs` para o dono da sala, `friend.rs` para quem entrou) se registram no `StreamService`. Por isso qualquer um pode transmitir. Um PC transmite uma fonte por vez (para até 8 amigos) e assiste a um amigo por vez.
+- **Vários amigos, uma codificação.** A captura e o H.264/Opus rodam uma vez (`media.rs`). As trilhas `TrackLocalStaticSample` entram em todas as conexões, e o webrtc-rs copia cada pacote RTP para cada amigo. Um amigo novo pede um quadro-chave ao conectar. Se um amigo pela Internet entra numa transmissão da rede local, a taxa do codificador cai para a da Internet sem reiniciar (`CODECAPI_AVEncCommonMeanBitRate`).
+- **Só a janela escolhida.** O id da janela vem do frontend e é conferido de novo contra a lista de janelas visíveis antes de abrir a captura. O próprio app não aparece na lista. A borda amarela do Windows 11 e o cursor ficam desligados.
+- **Quem assiste aceita.** A oferta só vira imagem depois de **Assistir**. Ofertas com SDP inválido ou acima de 64 KB são recusadas. Cada oferta vale para uma conexão.
+- **Sair e voltar.** Minimizar (Esc) só esconde o player: a conexão continua e as manetes mandam um pacote neutro. **Sair** fecha a conexão e manda `streamLeave`; o PC que transmite libera os slots daquele amigo e mantém o lugar dele. **Voltar** manda `streamJoin`, e só quem foi convidado para aquela transmissão recebe uma oferta nova.
+- **Vídeo.** H.264 perfil Baseline (sem quadros B), CBR, `AVLowLatencyMode`, quadro-chave a cada 2 s e quando o receptor pede (PLI/FIR do RTCP). Os codificadores de hardware do Media Foundation são assíncronos e são atendidos pelos eventos `METransformNeedInput` / `METransformHaveOutput`. Entre a captura e o codificador há uma fila de 1 quadro: se o codificador atrasa, o quadro velho é descartado em vez de acumular atraso. Com a tela parada, o último quadro é reenviado a cada 1 s.
+- **Áudio.** WASAPI loopback no formato 48 kHz estéreo float (o Windows converte com `AUTOCONVERTPCM`), quadros de 10 ms alinhados ao relógio (silêncio quando nada toca, descarte acima de 100 ms adiantado) e Opus com FEC e DTX.
+- **Player.** O `RTCPeerConnection` do WebView2 recebe as trilhas e as mostra num `<video>`, com `jitterBufferTarget = 0` para o menor buffer possível. As métricas vêm de `getStats()` a cada segundo.
+- **Manetes.** O canal de dados `input` é sem ordem e sem retransmissão: um pacote perdido é substituído pelo próximo, e o estado é reenviado a cada 100 ms. Cada mensagem tem 17 bytes: o número da manete local (0 a 3) e o pacote de 16 bytes do protocolo dos celulares. Cada manete ocupa um slot do hub no PC que transmite (`PairMethod::Friend`); se quem assiste já é jogador daquela sala, a manete 1 usa o slot que ele já tem. Ao fechar a transmissão, esses slots são liberados.
 
 ### Servidor na rede local
 
 - Escuta em todas as interfaces (`0.0.0.0`), na primeira porta livre entre **47800 e 47809**. A porta fixa faz o endereço continuar o mesmo entre execuções.
-- Rotas: `GET /` (página do controle), `/controller.js`, `/controller.css`, `/tokens.css` (a mesma paleta do app do PC), `/health` e `GET /ws` (WebSocket).
+- Rotas: `GET /` (página do controle), `/controller.js`, `/gamepad-map.js`, `/controller.css`, `/tokens.css` (a mesma paleta do app do PC), `/health` e `GET /ws` (WebSocket).
 - Roda numa thread própria com um runtime Tokio de thread única (axum 0.7).
 
 ### Pareamento e segurança
@@ -187,8 +518,23 @@ src-tauri/                   Backend (Rust, Tauri v2)
 - **Chave de retomada:** quem entra recebe uma chave de 128 bits, guardada só na aba do navegador. Ela permite reconectar ao mesmo slot se a rede cair. A chave é ligada à identificação do aparelho e é revogada quando o PC desconecta o celular.
 - A página do controle tira o token da barra de endereço logo ao abrir, é servida com `Content-Security-Policy` restritiva e `Referrer-Policy: no-referrer`, e não carrega nada de fora.
 - O WebSocket recusa conexões abertas por outros sites (verificação do cabeçalho `Origin`), mensagens acima de 1 KB e conexões que ficam 5 segundos sem enviar nada. Nesse último caso o slot é liberado e o controle virtual é solto.
+- Contra excesso de pacotes:
+  - O celular envia no máximo um pacote a cada 16 ms (cerca de 60 por segundo).
+  - O PC aplica no máximo 120 pacotes por segundo por conexão. Acima disso, guarda só o mais recente e o aplica no segundo seguinte, para que o último estado (por exemplo, "soltou o botão") nunca se perca.
 - O parâmetro `mode` só aceita `xinput` ou `dinput`. Cada celular pode trocar de modo no máximo uma vez por segundo, para não fazer o PC criar e remover controles virtuais sem parar.
 - O tráfego é HTTP/WebSocket sem criptografia dentro da rede local. Use em redes de confiança (casa), não em Wi-Fi público.
+
+### Segurança dos convites e do Nick#ID (v0.3.0)
+
+- **Assinatura Ed25519.** O amigo prova que tem a chave privada do `Nick#ID` assinando uma mensagem que inclui um número aleatório (nonce) novo que o host envia a cada conexão. Uma mensagem copiada não vale em outra conexão (sem repetição). A chave privada nunca sai do cofre do sistema.
+- **O host também prova quem é.** O link do convite carrega a chave pública do host. O app do amigo só segue se o host assinar o diálogo com essa mesma chave, então outro PC na rede não consegue se passar pelo host.
+- **O token do convite não trafega.** Só um resumo SHA-256 do token com o nonce vai pela rede. O token tem 128 bits aleatórios, vale por 10 minutos e é de uso único.
+- **O Nick#ID é um nome escolhido pela pessoa.** Dois usuários podem escolher o mesmo `Nick#ID`. O que identifica de verdade é a **chave** (impressão digital no cartão). A lista de confiáveis guarda Nick#ID **e** chave: se alguém aparecer com o mesmo nome e outra chave, não é tratado como confiável e o cartão aparece.
+- **Limites.** No máximo 5 convites abertos, 8 pedidos pendentes e 16 diálogos de identificação ao mesmo tempo. O diálogo precisa terminar em 10 segundos. Mensagens do diálogo acima de 4 KB são recusadas.
+- **A resposta à descoberta por broadcast não é confiável sozinha.** Quem conecta sempre confere a assinatura do host. O host só responde à descoberta se o convite existe e está ativo (ou se o procurado é um amigo confiável), e no máximo 20 respostas por segundo.
+- **Na LAN o tráfego não é criptografado**, como já era com os celulares: a assinatura garante *quem* entrou, não esconde o conteúdo. Na Internet P2P o WebRTC criptografa o tráfego (DTLS).
+- **Quem decide é o dono do PC.** Nenhum amigo ocupa slot antes de **Aceitar**, a menos que esteja na lista de confiáveis.
+- **O arquivo `trust.json` não é secreto, mas não é protegido contra alteração.** Quem tiver acesso à sua conta do Windows pode editá-lo. Para esse caso, use o cofre do sistema e uma conta protegida.
 
 ### Protocolo binário (celular → PC)
 
@@ -223,7 +569,17 @@ Mensagens do PC para o celular são JSON em texto: `welcome` (slot e chave de re
 
 ### Comandos Tauri
 
-`get_identity`, `create_identity`, `server_status`, `pairing_start`, `pairing_stop`, `controllers_snapshot`, `controller_disconnect`, `controller_move`. O backend emite o evento `controllers-changed` com o estado completo dos slots sempre que algo muda.
+`get_identity`, `create_identity`, `server_status`, `pairing_start`, `pairing_stop`, `controllers_snapshot`, `controller_disconnect`, `controller_move`.
+
+Convites (host): `invite_create`, `invite_cancel`, `invite_submit_answer`, `peers_snapshot`, `peer_decide`, `peer_untrust`.
+Entrar na sala (amigo): `friend_join`, `friend_reconnect`, `friend_leave`, `friend_input`, `friend_status`, `friend_hosts`, `friend_forget_host`.
+Transmissão de tela (v0.4.1): `stream_snapshot`, `stream_sources`, `stream_start`, `stream_invite`, `stream_stop`, `stream_viewer_offer`, `stream_viewer_answer`, `stream_viewer_leave`, `stream_viewer_rejoin`, `stream_viewer_dismiss`, `stream_clear_notice`.
+
+O backend emite o evento `controllers-changed` com o estado completo dos slots sempre que algo muda, `peers-changed` com convites, pedidos pendentes e amigos confiáveis, `friend-status` com o andamento da conexão do amigo e `stream-changed` com os pares conectados e as transmissões enviada e recebida.
+
+A janela tem uma permissão a mais desde a v0.4.0: `core:window:allow-set-fullscreen`, para o player abrir em tela cheia.
+
+Além do `/ws` (celulares), o servidor local tem a rota `/peer`, usada só pelo app de um amigo na rede local.
 
 ## Como executar (desenvolvedores)
 
@@ -254,12 +610,17 @@ Digite um Nick (3 a 20 caracteres: letras, números, `_` ou `-`) e clique em **C
 
 ### Gerar o instalador
 
-```bash
+No **Prompt de Comando** (cmd), na raiz do projeto:
+
+```bat
+npm install
 npm run tauri build
 powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 ```
 
-O primeiro comando gera os instaladores em `src-tauri/target/release/bundle/`. O segundo copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag `v0.2.1` e anexe os arquivos dessa pasta. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
+No PowerShell, use `npm.cmd` no lugar de `npm` se o Windows bloquear scripts ("execução de scripts foi desabilitada").
+
+O `npm run tauri build` gera os instaladores em `src-tauri/target/release/bundle/`. A primeira vez pode levar mais de 20 minutos. O script copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag `v0.4.1` e anexe os arquivos dessa pasta. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
 
 ### Testes do backend
 
@@ -268,14 +629,50 @@ cd src-tauri
 cargo test
 ```
 
-São 43 testes. Eles cobrem:
+São 110 testes: 109 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os 84 da v0.3.0 cobrem:
 
+- o convite de amigo: assinatura do Nick#ID (inclusive forjada e repetida), aprovação, recusa, amigo confiável, convite de uso único e sala cheia;
+- a conexão **LAN Direta** ponta a ponta (descoberta por UDP, WebSocket, cartão e entrada no controle virtual) e a **Internet P2P** ponta a ponta com WebRTC real (dois pares no mesmo PC, sem STUN);
 - o protocolo de 16 bytes, incluindo a compatibilidade com pacotes da v0.2.0;
 - a conversão para o DualShock 4;
 - o pareamento (token, código, retomada, prioridade do QR Code, sala cheia);
 - a troca de slots e de modo, com o limite de frequência;
-- testes de segurança do servidor: origem, credenciais, parâmetros inválidos, mensagens grandes ou inválidas, rotas desconhecidas;
+- testes de segurança do servidor: origem, credenciais, parâmetros inválidos, mensagens grandes ou inválidas, rotas desconhecidas, excesso de pacotes;
 - testes ponta a ponta com WebSocket real, usando o backend simulado.
+
+A conexão WebRTC por STUN real, atravessando roteadores diferentes, não é testada automaticamente: só dá para conferir com dois computadores em redes diferentes.
+
+A v0.4 acrescenta 26 testes da transmissão em `src-tauri/src/stream/`:
+
+- conversão BGRA → NV12 (cores BT.709, redução 2x, buffer curto), ritmo do áudio (silêncio, descarte, pausa longa) e Opus (codifica e decodifica um tom);
+- sinalização: oferta de um par autorizado, resposta, recusa, SDP inválido ou grande demais, sessão desconhecida, segundo par ocupado, fim da sessão;
+- sair e voltar: a oferta vale uma vez, sair mantém a transmissão disponível, voltar pede uma oferta nova que abre o player sozinha, pedido de volta a uma transmissão que acabou;
+- vários amigos: qualidade da Internet quando um deles está pela Internet, cada amigo com os próprios slots, um sair sem afetar o outro;
+- canal `input`: uma manete por slot, mensagens inválidas, amigo que já estava na sala;
+- lista de janelas (o próprio app nunca aparece, ids inválidos são recusados);
+- codificação H.264 real com o Media Foundation do Windows (GPU ou software).
+
+Um teste de ponta a ponta captura a tela de verdade, codifica uma vez, transmite por WebRTC para **dois** receptores no mesmo PC, recebe uma manete de cada um e confere que, quando um sai, o outro continua recebendo. Ele precisa de uma sessão com monitor, então não roda no `cargo test` comum:
+
+```bash
+cargo test stream::tests::end_to_end -- --ignored --nocapture
+```
+
+### Teste do envio da manete pelo amigo
+
+```bash
+npm run test:friend
+```
+
+São 5 testes do `friendPacket.ts` (conversão da manete do navegador para o pacote de 16 bytes). Precisam do Node 22.18 ou mais novo.
+
+### Testes do player de transmissão
+
+```bash
+npm run test:stream
+```
+
+São 5 testes do `streamMetrics.ts` (Node 22.18 ou mais novo): endereços de rede local, modo LAN / Internet / TURN, FPS e latência a partir do `getStats()`, Opus estéreo na resposta SDP e a mensagem de 17 bytes do canal `input`.
 
 ### Testes da página do celular
 
@@ -283,14 +680,18 @@ São 43 testes. Eles cobrem:
 npm run test:controller
 ```
 
-São 25 testes que abrem a página do controle num Chrome/Edge headless, emulando um celular em paisagem com toque, e disparam toques reais. Eles cobrem:
+Dois grupos de testes:
 
-- a ausência de flicker (dedo tremendo na borda de cada botão);
-- multitoque e D-Pad;
-- rótulos e ícones PlayStation;
-- cores iguais às do PC e sem verde no modo PlayStation;
-- pacotes enviados e manete física;
-- segurança: valores adulterados, CSP e token removido da URL.
+- **51 testes de unidade** da normalização de manetes (`gamepad-map.js`), direto no Node. Cobrem:
+  - perfis, eixos, chapéu, zona morta, histerese e sanitização das entradas e do armazenamento;
+  - a calibração: gatilhos em `buttons[]` e em `axes[]` com repouso 0, -1 e +1, Select e Start em índices altos, eixos de giroscópio que não param e botões presos;
+  - o diagnóstico e a junção com o perfil automático.
+- **39 testes no navegador**, num Chrome/Edge headless emulando um celular em paisagem com toque. Eles cobrem:
+  - a ausência de flicker;
+  - multitoque e D-Pad;
+  - rótulos, ícones e cores;
+  - pacotes enviados e manete física (perfis não padrão, Ace Pocket, calibração completa, limite de envio);
+  - segurança: nome de manete malicioso, armazenamento adulterado, CSP e token removido da URL.
 
 Precisam do Node 22+ e de Chrome, Edge ou Chromium instalado (ou da variável `CHROME_PATH`).
 

@@ -1,0 +1,940 @@
+//! Transmissão de tela e som entre PCs (v0.4.0).
+//!
+//! Só pares já autorizados transmitem: a sinalização (oferta e resposta
+//! WebRTC) passa pela mesma conexão em que o Nick#ID foi conferido em
+//! `peers.rs` (quem é dono da sala) ou `friend.rs` (quem entrou na sala). Por
+//! isso o sentido não importa: tanto o dono da sala quanto um amigo podem
+//! transmitir.
+//!
+//! Fluxo:
+//! 1. Quem transmite escolhe **o que** transmitir (uma janela ou a tela
+//!    inteira) e **para quem** (um ou mais amigos conectados). A imagem é
+//!    capturada e codificada uma vez (`media.rs`), e cada amigo recebe uma
+//!    conexão WebRTC própria (`sender.rs`) com um `streamOffer`.
+//! 2. No PC de cada amigo aparece **Assistir / Recusar**. Ao assistir, o player
+//!    (WebView2, que decodifica H.264 na GPU) responde com `streamAnswer`.
+//! 3. As manetes de quem assiste voltam pelo canal "input" da conexão dele.
+//! 4. Quem assiste pode sair (`streamLeave`) e voltar (`streamJoin`) enquanto
+//!    a transmissão durar. Quem transmite encerra para todos com `streamStop`.
+
+#[cfg(windows)]
+mod audio_win;
+#[cfg(windows)]
+mod capture_win;
+pub mod convert;
+#[cfg(windows)]
+mod encoder_win;
+pub mod media;
+pub mod opus;
+pub mod pacer;
+pub mod sender;
+#[cfg(windows)]
+mod wgc_win;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use serde::Serialize;
+use tauri::State;
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::auth::{Msg, PeerId};
+use crate::controllers::{Hub, LinkKind};
+use crate::rtc::NetConfig;
+use crate::transport::Frame;
+pub use media::CaptureSource;
+use media::{MediaPipeline, MediaUpdate, SendParams};
+use sender::{InputRouter, ViewerConn, ViewerEvent};
+
+/// Maior SDP aceito vindo do outro PC.
+pub const MAX_SDP: usize = 64 * 1024;
+/// Limite de amigos assistindo ao mesmo tempo (o upload cresce com cada um).
+pub const MAX_VIEWERS: usize = 8;
+
+#[cfg(windows)]
+pub(crate) fn com_init() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    // Se a thread já tiver COM em outro modo, segue com ele.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+}
+
+/// Uma janela que pode ser transmitida.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    pub id: u64,
+    pub title: String,
+    /// Nome do executável, por exemplo `RetroArch.exe`.
+    pub process: String,
+    pub width: u32,
+    pub height: u32,
+    /// Janela minimizada: não manda imagem até ser restaurada.
+    pub minimized: bool,
+}
+
+/// O que dá para escolher em "Transmitir".
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceList {
+    /// O Windows permite capturar uma janela só (Windows 10 1903 ou mais novo).
+    pub can_capture_windows: bool,
+    pub windows: Vec<WindowInfo>,
+}
+
+#[cfg(windows)]
+fn list_sources() -> SourceList {
+    let can = wgc_win::supported();
+    SourceList { can_capture_windows: can, windows: if can { wgc_win::list_windows() } else { Vec::new() } }
+}
+
+#[cfg(not(windows))]
+fn list_sources() -> SourceList {
+    SourceList { can_capture_windows: false, windows: Vec::new() }
+}
+
+/// Nome mostrado para a fonte; também confere que a janela ainda existe.
+fn source_label(source: CaptureSource) -> Result<String, String> {
+    match source {
+        CaptureSource::Monitor => Ok("Tela inteira".into()),
+        #[cfg(windows)]
+        CaptureSource::Window { id } => wgc_win::find_window(id)
+            .map(|w| w.title)
+            .ok_or_else(|| "A janela escolhida não está mais aberta. Atualize a lista.".to_string()),
+        #[cfg(not(windows))]
+        CaptureSource::Window { .. } => Err("A captura de janela só funciona no Windows.".into()),
+    }
+}
+
+/// Papel deste PC na sala em que o par está.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    /// Este PC é o dono da sala; o par entrou com convite.
+    Host,
+    /// Este PC entrou na sala do par.
+    Guest,
+}
+
+struct Link {
+    peer: PeerId,
+    route: LinkKind,
+    role: Role,
+    tx: UnboundedSender<Frame>,
+    /// Slot que o par já ocupa neste PC (amigo conectado à sala).
+    hub_conn: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SendPhase {
+    /// Abrindo a captura e o codificador.
+    Preparing,
+    Live,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewerPhase {
+    /// Oferta enviada; esperando o amigo clicar em "Assistir".
+    Invited,
+    Connecting,
+    Watching,
+    /// Saiu, recusou ou a conexão caiu. Pode voltar enquanto a transmissão durar.
+    Left,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerView {
+    pub link_id: u64,
+    pub peer: String,
+    pub route: LinkKind,
+    pub phase: ViewerPhase,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingView {
+    pub sid: u32,
+    /// "Tela inteira" ou o título da janela.
+    pub source: String,
+    pub phase: SendPhase,
+    pub encoder: Option<String>,
+    pub hardware: Option<bool>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub warning: Option<String>,
+    /// Taxa de vídeo atual, em bit/s (cada amigo recebe essa taxa).
+    pub bitrate: u32,
+    pub viewers: Vec<ViewerView>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WatchPhase {
+    /// O par quer transmitir; esperando "Assistir" ou "Recusar".
+    Offered,
+    Watching,
+    /// Você saiu ou recusou; a transmissão continua e dá para voltar.
+    Left,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingView {
+    pub link_id: u64,
+    pub sid: u32,
+    pub peer: String,
+    pub route: LinkKind,
+    pub phase: WatchPhase,
+    /// A oferta é a resposta a "Voltar à transmissão": o player abre sozinho.
+    pub rejoin: bool,
+    /// Muda a cada oferta nova (o player precisa de uma conexão nova).
+    pub offer: u32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkView {
+    pub id: u64,
+    pub peer: String,
+    pub fingerprint: String,
+    pub route: LinkKind,
+    pub role: Role,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamSnapshot {
+    /// Este PC consegue transmitir (captura e codificação só existem no Windows).
+    pub can_send: bool,
+    pub links: Vec<LinkView>,
+    pub outgoing: Option<OutgoingView>,
+    pub incoming: Option<IncomingView>,
+    /// Última mensagem para o usuário (fim da transmissão, erro).
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IceServerView {
+    pub urls: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
+/// O que o player precisa para responder à oferta.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerOffer {
+    pub sid: u32,
+    pub sdp: String,
+    pub peer: String,
+    pub route: LinkKind,
+    pub ice_servers: Vec<IceServerView>,
+}
+
+struct Viewer {
+    phase: ViewerPhase,
+    conn: Option<Arc<ViewerConn>>,
+    /// Muda a cada conexão nova; eventos de conexões antigas são ignorados.
+    gen: u64,
+    note: Option<String>,
+}
+
+struct Broadcast {
+    sid: u32,
+    source: String,
+    media: Arc<MediaPipeline>,
+    viewers: BTreeMap<u64, Viewer>,
+    phase: SendPhase,
+    encoder: Option<(String, bool, u32, u32)>,
+    warning: Option<String>,
+    next_gen: u64,
+}
+
+struct Incoming {
+    link_id: u64,
+    sid: u32,
+    sdp: Option<String>,
+    phase: WatchPhase,
+    rejoin_pending: bool,
+    rejoin: bool,
+    offer: u32,
+}
+
+#[derive(Default)]
+struct SState {
+    links: BTreeMap<u64, Link>,
+    next_link: u64,
+    next_sid: u32,
+    broadcast: Option<Broadcast>,
+    incoming: Option<Incoming>,
+    notice: Option<String>,
+}
+
+type Listener = Box<dyn Fn(StreamSnapshot) + Send + Sync>;
+
+pub struct StreamService {
+    hub: Arc<Hub>,
+    net_path: Option<PathBuf>,
+    state: Mutex<SState>,
+    listener: Mutex<Option<Listener>>,
+    /// Só nos testes: sem STUN.
+    net_override: Mutex<Option<NetConfig>>,
+    me: Weak<StreamService>,
+}
+
+fn send(tx: &UnboundedSender<Frame>, m: &Msg) {
+    let _ = tx.send(Frame::Text(serde_json::to_string(m).unwrap_or_default()));
+}
+
+fn valid_sdp(sdp: &str) -> bool {
+    !sdp.is_empty() && sdp.len() <= MAX_SDP && sdp.starts_with("v=0")
+}
+
+fn short(reason: &str) -> String {
+    reason.chars().take(200).collect()
+}
+
+fn stop_later(conns: Vec<Arc<ViewerConn>>) {
+    if conns.is_empty() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        for c in conns {
+            c.stop().await;
+        }
+    });
+}
+
+/// Remove o par ao ser descartado: chamado quando a sessão dele termina.
+pub struct LinkGuard {
+    svc: Arc<StreamService>,
+    pub id: u64,
+}
+
+impl Drop for LinkGuard {
+    fn drop(&mut self) {
+        self.svc.unregister(self.id);
+    }
+}
+
+impl StreamService {
+    pub fn new(hub: Arc<Hub>, net_path: Option<PathBuf>) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            hub,
+            net_path,
+            state: Mutex::new(SState { next_sid: 1, next_link: 1, ..Default::default() }),
+            listener: Mutex::new(None),
+            net_override: Mutex::new(None),
+            me: me.clone(),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn offline_mode(&self) {
+        *self.net_override.lock().unwrap() = Some(NetConfig { stun_servers: vec![], turn_servers: vec![] });
+    }
+
+    pub fn set_listener(&self, f: impl Fn(StreamSnapshot) + Send + Sync + 'static) {
+        *self.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(f));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn net_config(&self) -> NetConfig {
+        if let Some(c) = self.net_override.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            return c;
+        }
+        self.net_path.as_deref().map(NetConfig::load).unwrap_or_default()
+    }
+
+    fn snapshot_locked(st: &SState) -> StreamSnapshot {
+        let peer_of = |id: &u64| st.links.get(id).map(|l| (l.peer.display(), l.route));
+        StreamSnapshot {
+            can_send: cfg!(windows),
+            links: st
+                .links
+                .iter()
+                .map(|(&id, l)| LinkView { id, peer: l.peer.display(), fingerprint: l.peer.fingerprint(), route: l.route, role: l.role })
+                .collect(),
+            outgoing: st.broadcast.as_ref().map(|b| OutgoingView {
+                sid: b.sid,
+                source: b.source.clone(),
+                phase: b.phase,
+                encoder: b.encoder.as_ref().map(|e| e.0.clone()),
+                hardware: b.encoder.as_ref().map(|e| e.1),
+                width: b.encoder.as_ref().map(|e| e.2),
+                height: b.encoder.as_ref().map(|e| e.3),
+                warning: b.warning.clone(),
+                bitrate: b.media.video_bitrate(),
+                viewers: b
+                    .viewers
+                    .iter()
+                    .filter_map(|(id, v)| {
+                        let (peer, route) = peer_of(id)?;
+                        Some(ViewerView { link_id: *id, peer, route, phase: v.phase, note: v.note.clone() })
+                    })
+                    .collect(),
+            }),
+            incoming: st.incoming.as_ref().and_then(|i| {
+                let (peer, route) = peer_of(&i.link_id)?;
+                Some(IncomingView { link_id: i.link_id, sid: i.sid, peer, route, phase: i.phase, rejoin: i.rejoin, offer: i.offer })
+            }),
+            notice: st.notice.clone(),
+        }
+    }
+
+    pub fn snapshot(&self) -> StreamSnapshot {
+        Self::snapshot_locked(&self.lock())
+    }
+
+    fn publish(&self) {
+        let snap = self.snapshot();
+        if let Some(l) = self.listener.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+            l(snap);
+        }
+    }
+
+    fn mutate<R>(&self, f: impl FnOnce(&mut SState) -> R) -> R {
+        let r = f(&mut self.lock());
+        self.publish();
+        r
+    }
+
+    // -----------------------------------------------------------------------
+    // Sessões autorizadas
+    // -----------------------------------------------------------------------
+
+    /// Registra uma sessão autenticada. A transmissão só é possível enquanto o guard existir.
+    pub fn register(self: &Arc<Self>, peer: PeerId, route: LinkKind, role: Role, tx: UnboundedSender<Frame>, hub_conn: Option<u64>) -> LinkGuard {
+        let id = self.mutate(|st| {
+            let id = st.next_link;
+            st.next_link += 1;
+            st.links.insert(id, Link { peer, route, role, tx, hub_conn });
+            id
+        });
+        LinkGuard { svc: self.clone(), id }
+    }
+
+    fn unregister(&self, id: u64) {
+        let stale = self.mutate(|st| {
+            let link = st.links.remove(&id)?;
+            if st.incoming.as_ref().map(|i| i.link_id) == Some(id) {
+                st.incoming = None;
+                st.notice = Some(format!("A conexão com {} terminou; a transmissão foi fechada.", link.peer.display()));
+            }
+            // A transmissão continua para os outros amigos.
+            st.broadcast.as_mut().and_then(|b| b.viewers.remove(&id)).and_then(|v| v.conn)
+        });
+        stop_later(stale.into_iter().collect());
+    }
+
+    /// Texto recebido do par na sessão. Devolve `true` se era uma mensagem de transmissão.
+    pub fn on_text(&self, link_id: u64, text: &str) -> bool {
+        if text.len() > MAX_SDP + 1024 {
+            return false;
+        }
+        match serde_json::from_str::<Msg>(text) {
+            Ok(m) => self.on_message(link_id, m),
+            Err(_) => false,
+        }
+    }
+
+    pub fn on_message(&self, link_id: u64, m: Msg) -> bool {
+        match m {
+            Msg::StreamOffer { sid, sdp } => self.on_offer(link_id, sid, sdp),
+            Msg::StreamAnswer { sid, sdp } => self.on_answer(link_id, sid, sdp),
+            Msg::StreamStop { sid, reason } => self.on_stop(link_id, sid, short(&reason)),
+            Msg::StreamLeave { sid, reason } => self.on_leave(link_id, sid, short(&reason)),
+            Msg::StreamJoin { sid } => self.on_join(link_id, sid),
+            _ => return false,
+        }
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Lado de quem transmite
+    // -----------------------------------------------------------------------
+
+    /// Janelas que dá para transmitir.
+    pub fn sources(&self) -> SourceList {
+        list_sources()
+    }
+
+    /// Começa a transmitir `source` para os amigos `link_ids`.
+    pub async fn start(&self, source: CaptureSource, link_ids: Vec<u64>) -> Result<(), String> {
+        if !cfg!(windows) {
+            return Err("A transmissão de tela só funciona no Windows.".into());
+        }
+        let mut ids = link_ids;
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Err("Escolha pelo menos um amigo para assistir.".into());
+        }
+        if ids.len() > MAX_VIEWERS {
+            return Err(format!("Dá para transmitir para no máximo {MAX_VIEWERS} amigos ao mesmo tempo."));
+        }
+        let label = source_label(source)?;
+        let (sid, media) = {
+            let mut st = self.lock();
+            if st.broadcast.is_some() {
+                return Err("Você já está transmitindo. Pare a transmissão atual primeiro.".into());
+            }
+            let routes: Vec<LinkKind> =
+                ids.iter().map(|id| st.links.get(id).map(|l| l.route)).collect::<Option<_>>().ok_or("Um dos amigos não está mais conectado.")?;
+            let media = MediaPipeline::new(SendParams::for_routes(routes));
+            let sid = st.next_sid;
+            st.next_sid = st.next_sid.wrapping_add(1).max(1);
+            st.broadcast = Some(Broadcast {
+                sid,
+                source: label,
+                media: media.clone(),
+                viewers: BTreeMap::new(),
+                phase: SendPhase::Preparing,
+                encoder: None,
+                warning: None,
+                next_gen: 1,
+            });
+            st.notice = None;
+            (sid, media)
+        };
+        self.publish();
+
+        // A fonte abre antes de convidar: se a janela não puder ser capturada, ninguém recebe convite.
+        let rt = tokio::runtime::Handle::current();
+        let me = self.me.clone();
+        let up = Arc::new(move |u: MediaUpdate| {
+            if let Some(me) = me.upgrade() {
+                me.on_media_update(sid, u);
+            }
+        });
+        let m = media.clone();
+        let opened = tokio::task::spawn_blocking(move || m.start(source, rt, up)).await.map_err(|e| e.to_string()).and_then(|r| r);
+        if let Err(e) = opened {
+            self.end_broadcast(sid, Some(e.clone()));
+            return Err(e);
+        }
+        for id in ids {
+            // Um amigo que falhar não impede os outros.
+            let _ = self.invite_inner(sid, id).await;
+        }
+        Ok(())
+    }
+
+    /// Convida mais um amigo para a transmissão em andamento.
+    pub async fn invite(&self, link_id: u64) -> Result<(), String> {
+        let sid = {
+            let st = self.lock();
+            let b = st.broadcast.as_ref().ok_or("Nenhuma transmissão em andamento.")?;
+            let active = b.viewers.values().filter(|v| v.phase != ViewerPhase::Left).count();
+            if !b.viewers.contains_key(&link_id) && active >= MAX_VIEWERS {
+                return Err(format!("Dá para transmitir para no máximo {MAX_VIEWERS} amigos ao mesmo tempo."));
+            }
+            b.sid
+        };
+        self.invite_inner(sid, link_id).await
+    }
+
+    /// Cria (ou recria) a conexão de um amigo e manda a oferta.
+    async fn invite_inner(&self, sid: u32, link_id: u64) -> Result<(), String> {
+        let (media, peer, route, hub_conn, gen, old) = {
+            let mut st = self.lock();
+            let link = st.links.get(&link_id).ok_or("Este amigo não está mais conectado.")?;
+            let (peer, route, hub_conn) = (link.peer.clone(), link.route, link.hub_conn);
+            let b = st.broadcast.as_mut().filter(|b| b.sid == sid).ok_or("A transmissão terminou.")?;
+            let gen = b.next_gen;
+            b.next_gen += 1;
+            let old = b
+                .viewers
+                .insert(link_id, Viewer { phase: ViewerPhase::Invited, conn: None, gen, note: None })
+                .and_then(|v| v.conn);
+            // Com alguém pela Internet, a taxa cai para a da Internet (vale para todos).
+            let internet = SendParams::for_route(LinkKind::Internet).video_bitrate;
+            if route == LinkKind::Internet && b.media.video_bitrate() > internet {
+                b.media.set_video_bitrate(internet);
+            }
+            (b.media.clone(), peer, route, hub_conn, gen, old)
+        };
+        stop_later(old.into_iter().collect());
+        self.publish();
+
+        let inputs = InputRouter::new(self.hub.clone(), &peer.display(), &peer.public_key, route, hub_conn);
+        let me = self.me.clone();
+        let on_event = Arc::new(move |ev: ViewerEvent| {
+            if let Some(me) = me.upgrade() {
+                me.on_viewer_event(sid, link_id, gen, ev);
+            }
+        });
+        let conn = match ViewerConn::new(&self.net_config(), &media, inputs, on_event).await {
+            Ok(c) => Arc::new(c),
+            Err(e) => {
+                self.set_viewer(sid, link_id, gen, ViewerPhase::Left, Some(e.clone()));
+                return Err(e);
+            }
+        };
+        // O amigo pode ter saído, ou a transmissão acabado, enquanto a conexão era preparada.
+        let tx = {
+            let mut guard = self.lock();
+            let st = &mut *guard;
+            let tx = st.links.get(&link_id).map(|l| l.tx.clone());
+            match (st.broadcast.as_mut().filter(|b| b.sid == sid).and_then(|b| b.viewers.get_mut(&link_id)), tx) {
+                (Some(v), Some(tx)) if v.gen == gen => {
+                    v.conn = Some(conn.clone());
+                    Some(tx)
+                }
+                _ => None,
+            }
+        };
+        let Some(tx) = tx else {
+            conn.stop().await;
+            return Err("A transmissão foi cancelada.".into());
+        };
+        send(&tx, &Msg::StreamOffer { sid, sdp: conn.offer.clone() });
+        self.publish();
+        Ok(())
+    }
+
+    fn set_viewer(&self, sid: u32, link_id: u64, gen: u64, phase: ViewerPhase, note: Option<String>) -> Option<Arc<ViewerConn>> {
+        self.mutate(|st| {
+            let v = st.broadcast.as_mut().filter(|b| b.sid == sid)?.viewers.get_mut(&link_id).filter(|v| v.gen == gen)?;
+            v.phase = phase;
+            v.note = note;
+            if phase == ViewerPhase::Left {
+                v.conn.take()
+            } else {
+                None
+            }
+        })
+    }
+
+    fn on_viewer_event(&self, sid: u32, link_id: u64, gen: u64, ev: ViewerEvent) {
+        let stale = match ev {
+            ViewerEvent::Connected => self.set_viewer(sid, link_id, gen, ViewerPhase::Watching, None),
+            ViewerEvent::Failed => self.set_viewer(sid, link_id, gen, ViewerPhase::Left, Some("A conexão caiu.".into())),
+            ViewerEvent::Closed => {
+                let watching = {
+                    let st = self.lock();
+                    st.broadcast
+                        .as_ref()
+                        .filter(|b| b.sid == sid)
+                        .and_then(|b| b.viewers.get(&link_id))
+                        .is_some_and(|v| v.gen == gen && v.phase != ViewerPhase::Left)
+                };
+                if watching {
+                    self.set_viewer(sid, link_id, gen, ViewerPhase::Left, None)
+                } else {
+                    None
+                }
+            }
+        };
+        stop_later(stale.into_iter().collect());
+    }
+
+    fn on_answer(&self, link_id: u64, sid: u32, sdp: String) {
+        let conn = self.mutate(|st| {
+            let v = st.broadcast.as_mut().filter(|b| b.sid == sid)?.viewers.get_mut(&link_id)?;
+            if !valid_sdp(&sdp) || v.phase != ViewerPhase::Invited {
+                return None;
+            }
+            v.phase = ViewerPhase::Connecting;
+            v.conn.clone().map(|c| (c, v.gen))
+        });
+        let Some((conn, gen)) = conn else { return };
+        let me = self.me.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = conn.accept_answer(&sdp).await {
+                if let Some(me) = me.upgrade() {
+                    let stale = me.set_viewer(sid, link_id, gen, ViewerPhase::Left, Some(e));
+                    stop_later(stale.into_iter().collect());
+                }
+            }
+        });
+    }
+
+    /// O amigo saiu ou recusou. A transmissão continua para os outros.
+    fn on_leave(&self, link_id: u64, sid: u32, reason: String) {
+        let stale = self.mutate(|st| {
+            let v = st.broadcast.as_mut().filter(|b| b.sid == sid)?.viewers.get_mut(&link_id)?;
+            v.phase = ViewerPhase::Left;
+            v.note = (!reason.is_empty()).then_some(reason);
+            v.conn.take()
+        });
+        stop_later(stale.into_iter().collect());
+    }
+
+    /// O amigo quer voltar. Só quem foi convidado para esta transmissão pode.
+    fn on_join(&self, link_id: u64, sid: u32) {
+        let (invited, tx) = {
+            let st = self.lock();
+            let invited = st.broadcast.as_ref().is_some_and(|b| b.sid == sid && b.viewers.contains_key(&link_id));
+            (invited, st.links.get(&link_id).map(|l| l.tx.clone()))
+        };
+        if !invited {
+            // Transmissão antiga ou amigo não convidado: avisa para ele limpar a tela.
+            if let Some(tx) = tx {
+                send(&tx, &Msg::StreamStop { sid, reason: "Esta transmissão já terminou.".into() });
+            }
+            return;
+        }
+        let Some(me) = self.me.upgrade() else { return };
+        tauri::async_runtime::spawn(async move {
+            let _ = me.invite_inner(sid, link_id).await;
+        });
+    }
+
+    fn on_media_update(&self, sid: u32, u: MediaUpdate) {
+        if let MediaUpdate::Failed(e) = u {
+            return self.end_broadcast(sid, Some(e));
+        }
+        self.mutate(|st| {
+            let Some(b) = st.broadcast.as_mut().filter(|b| b.sid == sid) else { return };
+            match u {
+                MediaUpdate::Live { encoder, hardware, width, height } => {
+                    b.phase = SendPhase::Live;
+                    b.encoder = Some((encoder, hardware, width, height));
+                }
+                MediaUpdate::Warning(w) => b.warning = Some(w),
+                MediaUpdate::Failed(_) => {}
+            }
+        });
+    }
+
+    /// Encerra a transmissão `sid` para todos.
+    fn end_broadcast(&self, sid: u32, error: Option<String>) {
+        let ended = self.mutate(|st| {
+            let b = take_if(&mut st.broadcast, |b| b.sid == sid)?;
+            st.notice = Some(error.unwrap_or_else(|| "Transmissão encerrada.".into()));
+            let mut conns = Vec::new();
+            let mut txs = Vec::new();
+            for (id, v) in b.viewers {
+                if let Some(c) = v.conn {
+                    conns.push(c);
+                }
+                if let Some(l) = st.links.get(&id) {
+                    txs.push(l.tx.clone());
+                }
+            }
+            b.media.stop();
+            Some((conns, txs))
+        });
+        let Some((conns, txs)) = ended else { return };
+        for tx in txs {
+            send(&tx, &Msg::StreamStop { sid, reason: String::new() });
+        }
+        stop_later(conns);
+    }
+
+    /// Para a transmissão deste PC (botão "Parar").
+    pub fn stop_outgoing(&self) {
+        let sid = self.lock().broadcast.as_ref().map(|b| b.sid);
+        if let Some(sid) = sid {
+            self.end_broadcast(sid, None);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Lado de quem assiste
+    // -----------------------------------------------------------------------
+
+    fn on_offer(&self, link_id: u64, sid: u32, sdp: String) {
+        let mut refuse: Option<(UnboundedSender<Frame>, &'static str)> = None;
+        self.mutate(|st| {
+            let Some(link) = st.links.get(&link_id) else { return };
+            if !valid_sdp(&sdp) {
+                refuse = Some((link.tx.clone(), "Oferta de transmissão inválida."));
+                return;
+            }
+            let (rejoin, offer) = match &st.incoming {
+                // Outro amigo está transmitindo para você agora: recusa.
+                Some(cur) if cur.link_id != link_id && cur.phase != WatchPhase::Left => {
+                    refuse = Some((link.tx.clone(), "O amigo já está assistindo outra transmissão."));
+                    return;
+                }
+                // O mesmo amigo mandou uma oferta nova (você pediu para voltar, ou ele reconvidou).
+                Some(cur) if cur.link_id == link_id && cur.sid == sid => {
+                    (cur.rejoin_pending || cur.phase == WatchPhase::Watching, cur.offer.wrapping_add(1))
+                }
+                Some(cur) => (false, cur.offer.wrapping_add(1)),
+                None => (false, 1),
+            };
+            st.incoming = Some(Incoming { link_id, sid, sdp: Some(sdp), phase: WatchPhase::Offered, rejoin_pending: false, rejoin, offer });
+            st.notice = None;
+        });
+        if let Some((tx, reason)) = refuse {
+            send(&tx, &Msg::StreamLeave { sid, reason: reason.into() });
+        }
+    }
+
+    /// Quem transmite encerrou para todos.
+    fn on_stop(&self, link_id: u64, sid: u32, reason: String) {
+        self.mutate(|st| {
+            if st.incoming.as_ref().map(|i| (i.link_id, i.sid)) != Some((link_id, sid)) {
+                return;
+            }
+            st.incoming = None;
+            let peer = st.links.get(&link_id).map(|l| l.peer.display()).unwrap_or_default();
+            st.notice = Some(if reason.is_empty() { format!("{peer} encerrou a transmissão.") } else { reason });
+        });
+    }
+
+    /// O usuário clicou em "Assistir": entrega a oferta ao player.
+    pub fn viewer_offer(&self, sid: u32) -> Result<ViewerOffer, String> {
+        let cfg = self.net_config();
+        let offer = self.mutate(|st| {
+            let inc = st.incoming.as_mut().filter(|i| i.sid == sid).ok_or("Esta transmissão não está mais disponível.")?;
+            let sdp = inc.sdp.clone().ok_or("Esta oferta já foi usada. Clique em \"Voltar à transmissão\".")?;
+            inc.phase = WatchPhase::Watching;
+            inc.rejoin = false;
+            let link = st.links.get(&inc.link_id).ok_or("O amigo não está mais conectado.")?;
+            Ok::<_, String>(ViewerOffer { sid, sdp, peer: link.peer.display(), route: link.route, ice_servers: Vec::new() })
+        })?;
+        let mut ice = Vec::new();
+        if !cfg.stun_servers.is_empty() {
+            ice.push(IceServerView { urls: cfg.stun_servers.clone(), username: None, credential: None });
+        }
+        for t in cfg.turn_servers {
+            ice.push(IceServerView { urls: t.urls, username: Some(t.username), credential: Some(t.credential) });
+        }
+        Ok(ViewerOffer { ice_servers: ice, ..offer })
+    }
+
+    pub fn viewer_answer(&self, sid: u32, sdp: &str) -> Result<(), String> {
+        if !valid_sdp(sdp) {
+            return Err("Resposta do player inválida.".into());
+        }
+        let mut st = self.lock();
+        let link_id = st.incoming.as_ref().filter(|i| i.sid == sid).map(|i| i.link_id).ok_or("Esta transmissão não está mais disponível.")?;
+        let tx = st.links.get(&link_id).map(|l| l.tx.clone()).ok_or("O amigo não está mais conectado.")?;
+        // A oferta só vale para uma conexão.
+        if let Some(i) = st.incoming.as_mut() {
+            i.sdp = None;
+        }
+        drop(st);
+        send(&tx, &Msg::StreamAnswer { sid, sdp: sdp.to_owned() });
+        Ok(())
+    }
+
+    /// Sair do player (ou recusar). A transmissão continua e dá para voltar.
+    pub fn viewer_leave(&self, sid: u32, reason: Option<String>) {
+        let tx = self.mutate(|st| {
+            let inc = st.incoming.as_mut().filter(|i| i.sid == sid)?;
+            inc.phase = WatchPhase::Left;
+            inc.sdp = None;
+            inc.rejoin = false;
+            inc.rejoin_pending = false;
+            let link_id = inc.link_id;
+            st.links.get(&link_id).map(|l| l.tx.clone())
+        });
+        if let Some(tx) = tx {
+            send(&tx, &Msg::StreamLeave { sid, reason: reason.map(|r| short(&r)).unwrap_or_default() });
+        }
+    }
+
+    /// "Voltar à transmissão": pede uma conexão nova a quem transmite.
+    pub fn viewer_rejoin(&self, sid: u32) -> Result<(), String> {
+        let tx = self.mutate(|st| {
+            let inc = st.incoming.as_mut().filter(|i| i.sid == sid).ok_or("Esta transmissão terminou.")?;
+            inc.rejoin_pending = true;
+            let link_id = inc.link_id;
+            st.links.get(&link_id).map(|l| l.tx.clone()).ok_or("O amigo não está mais conectado.".to_string())
+        })?;
+        send(&tx, &Msg::StreamJoin { sid });
+        Ok(())
+    }
+
+    /// Fecha o aviso "Fulano está transmitindo" depois de sair.
+    pub fn viewer_dismiss(&self, sid: u32) {
+        self.mutate(|st| {
+            take_if(&mut st.incoming, |i| i.sid == sid && i.phase == WatchPhase::Left);
+        });
+    }
+
+    pub fn clear_notice(&self) {
+        self.mutate(|st| st.notice = None);
+    }
+}
+
+fn take_if<T>(slot: &mut Option<T>, f: impl FnOnce(&T) -> bool) -> Option<T> {
+    if slot.as_ref().is_some_and(f) {
+        slot.take()
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Comandos Tauri
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn stream_snapshot(svc: State<'_, Arc<StreamService>>) -> StreamSnapshot {
+    svc.snapshot()
+}
+
+#[tauri::command]
+pub async fn stream_sources(svc: State<'_, Arc<StreamService>>) -> Result<SourceList, String> {
+    let svc = svc.inner().clone();
+    // A lista consulta o Windows (janelas, processos): fora da thread da interface.
+    tokio::task::spawn_blocking(move || svc.sources()).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn stream_start(svc: State<'_, Arc<StreamService>>, source: CaptureSource, link_ids: Vec<u64>) -> Result<(), String> {
+    let svc = svc.inner().clone();
+    svc.start(source, link_ids).await
+}
+
+#[tauri::command]
+pub async fn stream_invite(svc: State<'_, Arc<StreamService>>, link_id: u64) -> Result<(), String> {
+    let svc = svc.inner().clone();
+    svc.invite(link_id).await
+}
+
+#[tauri::command]
+pub fn stream_stop(svc: State<'_, Arc<StreamService>>) {
+    svc.stop_outgoing();
+}
+
+#[tauri::command]
+pub fn stream_viewer_offer(svc: State<'_, Arc<StreamService>>, sid: u32) -> Result<ViewerOffer, String> {
+    svc.viewer_offer(sid)
+}
+
+#[tauri::command]
+pub fn stream_viewer_answer(svc: State<'_, Arc<StreamService>>, sid: u32, sdp: String) -> Result<(), String> {
+    svc.viewer_answer(sid, &sdp)
+}
+
+#[tauri::command]
+pub fn stream_viewer_leave(svc: State<'_, Arc<StreamService>>, sid: u32, reason: Option<String>) {
+    svc.viewer_leave(sid, reason);
+}
+
+#[tauri::command]
+pub fn stream_viewer_rejoin(svc: State<'_, Arc<StreamService>>, sid: u32) -> Result<(), String> {
+    svc.viewer_rejoin(sid)
+}
+
+#[tauri::command]
+pub fn stream_viewer_dismiss(svc: State<'_, Arc<StreamService>>, sid: u32) {
+    svc.viewer_dismiss(sid);
+}
+
+#[tauri::command]
+pub fn stream_clear_notice(svc: State<'_, Arc<StreamService>>) {
+    svc.clear_notice();
+}
+
+#[cfg(test)]
+mod tests;

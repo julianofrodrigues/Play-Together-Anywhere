@@ -3,7 +3,7 @@
 //! Escuta em todas as interfaces (`0.0.0.0`), na primeira porta livre entre
 //! 47800 e 47809, e serve:
 //! - `GET /`               página do controle para o celular
-//! - `GET /controller.js`, `/controller.css` e `/tokens.css` (paleta do PC)
+//! - `GET /controller.js`, `/gamepad-map.js`, `/controller.css` e `/tokens.css` (paleta do PC)
 //! - `GET /health`         responde "ok"
 //! - `GET /ws`             WebSocket do controle (pacotes de 16 bytes, ver `protocol.rs`)
 //!
@@ -16,19 +16,23 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State as AxState};
+use axum::extract::ws::{WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Query, State as AxState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-use crate::controllers::{Credential, Hub, JoinRequest, ServerMsg};
+use crate::controllers::{Credential, Hub, Joined, JoinRequest, LinkKind, ServerMsg};
+use crate::discovery::is_local_or_private;
 use crate::gamepad::PadKind;
+use crate::peers::PeerService;
+use crate::protocol::InputPacket;
+use crate::transport::{from_axum, Channel, Frame};
+use tokio::time::Instant;
 
 const PORT_RANGE: std::ops::RangeInclusive<u16> = 47800..=47809;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
@@ -36,7 +40,12 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
 /// tempo, a conexão é considerada morta e o slot é liberado.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_WS_MESSAGE: usize = 1024;
+/// O diálogo de convite (`/peer`) tem mensagens JSON maiores que um pacote de controle.
+const MAX_PEER_WS_MESSAGE: usize = 8 * 1024;
 const MAX_BAD_PACKETS: u32 = 50;
+/// Pacotes de entrada aplicados por conexão a cada `PACKET_WINDOW`.
+const MAX_PACKETS_PER_WINDOW: u32 = 120;
+const PACKET_WINDOW: Duration = Duration::from_secs(1);
 
 /// Paleta do app do PC. O celular usa o mesmo arquivo, então as cores dos
 /// dois lados não têm como divergir.
@@ -44,11 +53,18 @@ const TOKENS_CSS: &str = include_str!("../../src/styles/tokens.css");
 const INDEX_HTML: &str = include_str!("../controller/index.html");
 const CONTROLLER_JS: &str = include_str!("../controller/controller.js");
 const CONTROLLER_CSS: &str = include_str!("../controller/controller.css");
+const GAMEPAD_MAP_JS: &str = include_str!("../controller/gamepad-map.js");
 
 pub struct LocalServer {
     port: Option<u16>,
     start_error: Option<String>,
     hub: Arc<Hub>,
+}
+
+#[derive(Clone)]
+struct AppState {
+    hub: Arc<Hub>,
+    peers: Arc<PeerService>,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,13 +118,16 @@ pub fn lan_hosts() -> Vec<String> {
 }
 
 impl LocalServer {
-    pub fn start(hub: Arc<Hub>) -> Self {
+    pub fn start(hub: Arc<Hub>, peers: Arc<PeerService>) -> Self {
         let listener = match bind().and_then(|l| l.set_nonblocking(true).map(|_| l)) {
             Ok(l) => l,
             Err(e) => return Self { port: None, start_error: Some(format!("Falha ao iniciar: {e}")), hub },
         };
         let port = listener.local_addr().map(|a| a.port()).ok();
-        let app = router(hub.clone());
+        if let Some(p) = port {
+            peers.set_port(p);
+        }
+        let app = router(AppState { hub: hub.clone(), peers });
         thread::Builder::new()
             .name("lan-server".into())
             .spawn(move || {
@@ -119,7 +138,7 @@ impl LocalServer {
                 rt.block_on(async move {
                     match tokio::net::TcpListener::from_std(listener) {
                         Ok(l) => {
-                            if let Err(e) = axum::serve(l, app).await {
+                            if let Err(e) = axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await {
                                 eprintln!("servidor LAN parou: {e}");
                             }
                         }
@@ -174,15 +193,17 @@ impl LocalServer {
 // HTTP
 // ---------------------------------------------------------------------------
 
-fn router(hub: Arc<Hub>) -> Router {
+fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/controller.js", get(|| async { asset(CONTROLLER_JS, "text/javascript; charset=utf-8") }))
         .route("/controller.css", get(|| async { asset(CONTROLLER_CSS, "text/css; charset=utf-8") }))
         .route("/tokens.css", get(|| async { asset(TOKENS_CSS, "text/css; charset=utf-8") }))
+        .route("/gamepad-map.js", get(|| async { asset(GAMEPAD_MAP_JS, "text/javascript; charset=utf-8") }))
         .route("/health", get(|| async { "ok" }))
         .route("/ws", get(ws_upgrade))
-        .with_state(hub)
+        .route("/peer", get(peer_upgrade))
+        .with_state(state)
 }
 
 fn asset(body: &'static str, content_type: &'static str) -> Response {
@@ -246,7 +267,7 @@ async fn ws_upgrade(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     Query(q): Query<WsQuery>,
-    AxState(hub): AxState<Arc<Hub>>,
+    AxState(AppState { hub, .. }): AxState<AppState>,
 ) -> Response {
     if !same_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -267,54 +288,148 @@ async fn ws_upgrade(
             None => return StatusCode::BAD_REQUEST.into_response(),
         },
     };
-    let req = JoinRequest { credential, client_id: q.cid, name: q.name.unwrap_or_default(), mode };
+    let req = JoinRequest { credential, client_id: q.cid, name: q.name.unwrap_or_default(), mode, link: LinkKind::Lan };
     ws.max_message_size(MAX_WS_MESSAGE)
         .max_frame_size(MAX_WS_MESSAGE)
         .on_upgrade(move |socket| session(socket, hub, req))
 }
 
-fn text(msg: &ServerMsg) -> Message {
-    Message::Text(serde_json::to_string(msg).unwrap_or_default())
+/// Conexão de um amigo com convite (app do amigo, não o navegador do celular).
+/// Quem vem de um endereço público (porta aberta no roteador) não é "LAN Direta".
+async fn peer_upgrade(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxState(AppState { peers, .. }): AxState<AppState>,
+) -> Response {
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let link = if is_local_or_private(addr.ip()) { LinkKind::Lan } else { LinkKind::Internet };
+    ws.max_message_size(MAX_PEER_WS_MESSAGE)
+        .max_frame_size(MAX_PEER_WS_MESSAGE)
+        .on_upgrade(move |socket| async move { peers.handle_connection(from_axum(socket), link).await })
 }
 
-async fn session(socket: WebSocket, hub: Arc<Hub>, req: JoinRequest) {
-    let (mut sink, mut stream) = socket.split();
-    let (tx, mut rx) = unbounded_channel();
+/// Limite de pacotes aplicados por conexão (defesa contra flooding; o celular
+/// já envia no máximo ~60 por segundo). Acima do limite numa janela, o pacote
+/// mais recente fica guardado e é aplicado quando a janela vira. Assim o
+/// último estado (por exemplo, "soltou o botão") nunca se perde.
+struct PacketLimiter {
+    window_start: Instant,
+    count: u32,
+    pending: Option<Vec<u8>>,
+}
 
-    let joined = match hub.join(req, tx) {
-        Ok(j) => j,
+impl PacketLimiter {
+    fn new(now: Instant) -> Self {
+        Self { window_start: now, count: 0, pending: None }
+    }
+
+    fn roll(&mut self, now: Instant) {
+        if now >= self.window_start + PACKET_WINDOW {
+            self.window_start = now;
+            self.count = 0;
+        }
+    }
+
+    /// Devolve o pacote se ele pode ser aplicado agora; senão o guarda.
+    fn offer(&mut self, now: Instant, bytes: Vec<u8>) -> Option<Vec<u8>> {
+        self.roll(now);
+        if self.count < MAX_PACKETS_PER_WINDOW {
+            self.count += 1;
+            // Um pacote novo torna o guardado obsoleto.
+            self.pending = None;
+            Some(bytes)
+        } else {
+            self.pending = Some(bytes);
+            None
+        }
+    }
+
+    /// Pacote guardado, se a janela já virou.
+    fn take_due(&mut self, now: Instant) -> Option<Vec<u8>> {
+        self.roll(now);
+        if self.count < MAX_PACKETS_PER_WINDOW {
+            let p = self.pending.take()?;
+            self.count += 1;
+            Some(p)
+        } else {
+            None
+        }
+    }
+
+    /// Quando há pacote guardado, o instante em que ele poderá ser aplicado.
+    fn deadline(&self) -> Option<Instant> {
+        self.pending.as_ref().map(|_| self.window_start + PACKET_WINDOW)
+    }
+}
+
+fn text(msg: &ServerMsg) -> Frame {
+    Frame::Text(serde_json::to_string(msg).unwrap_or_default())
+}
+
+/// Controle de celular (`/ws`): entra no hub e atende a sessão.
+async fn session(socket: WebSocket, hub: Arc<Hub>, req: JoinRequest) {
+    let (tx, rx) = unbounded_channel();
+    let ch = from_axum(socket);
+    match hub.join(req, tx) {
+        Ok(joined) => serve_joined(ch, &hub, joined, rx, &|_| {}).await,
         Err(e) => {
             let msg = ServerMsg::Error { code: e.code().into(), message: e.to_string() };
-            let _ = sink.send(text(&msg)).await;
-            let _ = sink.send(Message::Close(None)).await;
-            return;
+            let _ = ch.tx.send(text(&msg));
+            // `ch` sai de escopo: a mensagem de erro segue e a conexão é fechada.
         }
-    };
+    }
+}
+
+/// Atende um aparelho que já entrou no hub (celular ou amigo): envia o
+/// `welcome`, repassa as mensagens do hub e aplica os pacotes de entrada até a
+/// conexão cair. Vale para qualquer transporte (WebSocket ou WebRTC).
+/// `on_text` recebe as mensagens de texto do aparelho (a transmissão de tela
+/// entre amigos usa esse caminho; os celulares não mandam texto).
+pub(crate) async fn serve_joined(
+    mut ch: Channel,
+    hub: &Arc<Hub>,
+    joined: Joined,
+    mut rx: UnboundedReceiver<ServerMsg>,
+    on_text: &(dyn Fn(String) + Send + Sync),
+) {
     let conn = joined.conn_id;
     let welcome = ServerMsg::Welcome { slot: joined.slot, resume: joined.resume, pad_error: joined.pad_error };
 
-    if sink.send(text(&welcome)).await.is_ok() {
+    if ch.tx.send(text(&welcome)).is_ok() {
         let mut bad_packets = 0u32;
+        let mut limiter = PacketLimiter::new(Instant::now());
         loop {
+            let due = limiter.deadline();
             tokio::select! {
                 out = rx.recv() => {
                     let Some(msg) = out else { break };
                     let kicked = matches!(msg, ServerMsg::Kicked { .. });
-                    if sink.send(text(&msg)).await.is_err() || kicked {
+                    if ch.tx.send(text(&msg)).is_err() || kicked {
                         break;
                     }
                 }
-                incoming = tokio::time::timeout(IDLE_TIMEOUT, stream.next()) => match incoming {
-                    Ok(Some(Ok(Message::Binary(bytes)))) => {
-                        if !hub.apply_input(conn, &bytes) {
+                // Janela virou com um pacote guardado: aplica o estado mais recente.
+                _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                    if let Some(bytes) = limiter.take_due(Instant::now()) {
+                        hub.apply_input(conn, &bytes);
+                    }
+                }
+                incoming = tokio::time::timeout(IDLE_TIMEOUT, ch.rx.recv()) => match incoming {
+                    Ok(Some(Frame::Binary(bytes))) => {
+                        if InputPacket::decode(&bytes).is_err() {
                             bad_packets += 1;
                             if bad_packets > MAX_BAD_PACKETS {
                                 break;
                             }
+                        } else if let Some(bytes) = limiter.offer(Instant::now(), bytes) {
+                            hub.apply_input(conn, &bytes);
                         }
                     }
-                    // Texto, ping e pong: o axum responde pings sozinho.
-                    Ok(Some(Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_)))) => {}
+                    // O axum responde pings sozinho; o resto do texto vai para `on_text`.
+                    Ok(Some(Frame::Text(t))) => on_text(t),
                     // Fechou, deu erro ou ficou mudo.
                     _ => break,
                 },
@@ -322,7 +437,6 @@ async fn session(socket: WebSocket, hub: Arc<Hub>, req: JoinRequest) {
         }
     }
     hub.leave(conn);
-    let _ = sink.send(Message::Close(None)).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -352,10 +466,15 @@ mod tests {
     use std::io::{Read, Write};
     use tokio_tungstenite::tungstenite::Message as TMsg;
 
+    use crate::identity::test_identity;
+    use crate::trust::TrustStore;
+    use futures_util::{SinkExt, StreamExt};
+
     fn start() -> (LocalServer, Arc<Hub>, Arc<MockBackend>) {
         let backend = Arc::new(MockBackend::default());
         let hub = Arc::new(Hub::new(backend.clone()));
-        (LocalServer::start(hub.clone()), hub, backend)
+        let peers = PeerService::new(test_identity("Host"), hub.clone(), Arc::new(TrustStore::in_memory()), None);
+        (LocalServer::start(hub.clone(), peers), hub, backend)
     }
 
     fn http_get(port: u16, path: &str) -> String {
@@ -547,15 +666,70 @@ mod tests {
         assert!(css.starts_with("HTTP/1.1 200"));
         assert!(css.to_ascii_lowercase().contains("content-type: text/css"));
         assert!(css.contains("light-xbox360") && css.contains("dark-redmagic"));
+        let js = http_get(port, "/gamepad-map.js");
+        assert!(js.starts_with("HTTP/1.1 200") && js.contains("PtaGamepad"));
         for path in ["/../Cargo.toml", "/%2e%2e/Cargo.toml", "/src/server.rs", "/ws/../tokens.css.bak"] {
             assert!(http_get(port, path).starts_with("HTTP/1.1 404"), "{path}");
         }
     }
 
+    #[test]
+    fn packet_limiter_caps_and_never_loses_the_last_state() {
+        let t0 = Instant::now();
+        let mut l = PacketLimiter::new(t0);
+        for i in 0..MAX_PACKETS_PER_WINDOW {
+            assert!(l.offer(t0, vec![i as u8]).is_some());
+        }
+        // Acima do limite: guarda só o mais recente.
+        assert!(l.offer(t0, vec![1]).is_none());
+        assert!(l.offer(t0, vec![2]).is_none());
+        assert_eq!(l.deadline(), Some(t0 + PACKET_WINDOW));
+        assert_eq!(l.take_due(t0 + PACKET_WINDOW / 2), None, "ainda na mesma janela");
+        assert_eq!(l.take_due(t0 + PACKET_WINDOW), Some(vec![2]));
+        assert_eq!(l.deadline(), None);
+        // Um pacote novo na janela seguinte descarta o guardado.
+        let t1 = t0 + PACKET_WINDOW * 3;
+        let mut l = PacketLimiter::new(t0);
+        for _ in 0..=MAX_PACKETS_PER_WINDOW {
+            l.offer(t0, vec![0]);
+        }
+        assert_eq!(l.offer(t1, vec![9]), Some(vec![9]));
+        assert_eq!(l.take_due(t1), None);
+    }
+
+    /// Segurança: um celular inundando o PC de pacotes não passa do limite, e o
+    /// último estado enviado (aqui, tudo solto) ainda chega ao controle.
+    #[test]
+    fn websocket_flood_is_capped_and_keeps_final_state() {
+        let (server, hub, backend) = start();
+        let port = server.port().unwrap();
+        let token = hub.start_pairing();
+        runtime().block_on(async {
+            let url = format!("ws://127.0.0.1:{port}/ws?t={token}&cid=flood");
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            let pressed = InputPacket { flags: 0, state: PadState { buttons: buttons::A, ..Default::default() }, seq: 0 };
+            let released = InputPacket { flags: 0, state: PadState::default(), seq: 1 };
+            let flood = 600u32;
+            for i in 0..flood {
+                let p = if i + 1 == flood { released } else { pressed };
+                ws.send(TMsg::Binary(p.encode().to_vec().into())).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let applied = backend.handles()[0].update_count();
+            assert!(applied <= MAX_PACKETS_PER_WINDOW as usize, "aplicados {applied}");
+            // Depois que a janela vira, o estado final (solto) é aplicado.
+            wait_state(&backend, 0, PadState::default()).await;
+            tokio::time::sleep(PACKET_WINDOW).await;
+            assert_eq!(backend.handles()[0].state(), PadState::default());
+            assert!(backend.handles()[0].update_count() <= MAX_PACKETS_PER_WINDOW as usize + 1);
+        });
+    }
+
     /// A página do celular não carrega nada de fora da rede local.
     #[test]
     fn controller_page_has_no_external_resources() {
-        for (name, body) in [("html", INDEX_HTML), ("js", CONTROLLER_JS), ("css", CONTROLLER_CSS)] {
+        for (name, body) in [("html", INDEX_HTML), ("js", CONTROLLER_JS), ("gamepad-map", GAMEPAD_MAP_JS), ("css", CONTROLLER_CSS)] {
             assert!(!body.contains("https://") && !body.contains("http://"), "{name}");
         }
     }

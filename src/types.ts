@@ -28,11 +28,16 @@ export interface PairingInfo {
   port: number;
 }
 
+/** Espelha `LinkKind` em src-tauri/src/controllers.rs. "lan" = LAN Direta; "internet" = Internet P2P. */
+export type LinkKind = "lan" | "internet";
+
 /** Espelha `DeviceView` em src-tauri/src/controllers.rs. */
 export interface ControllerDevice {
   id: string;
   name: string;
-  method: "qr" | "code";
+  /** "friend" = amigo aprovado pelo Nick#ID (v0.3.0). */
+  method: "qr" | "code" | "friend";
+  link: LinkKind;
   source: "touch" | "gamepad";
   /** "xinput" = Xbox 360 virtual; "dinput" = DualShock 4 virtual. */
   mode: "xinput" | "dinput";
@@ -53,4 +58,164 @@ export interface ControllersSnapshot {
   slots: PlayerSlot[];
   pairing: { pin: string; expiresAt: number } | null;
   backend: "vigem" | "mock";
+}
+
+/** Espelha `PeerId` em src-tauri/src/auth.rs. */
+export interface PeerId {
+  nick: string;
+  tag: string;
+  publicKey: string;
+}
+
+/** Espelha `PendingView` em src-tauri/src/peers.rs: um amigo esperando "Aceitar / Recusar". */
+export interface PendingRequest {
+  id: number;
+  nick: string;
+  tag: string;
+  displayName: string;
+  /** Primeiros 16 caracteres da chave pública. */
+  fingerprint: string;
+  link: LinkKind;
+  /** Unix em milissegundos. */
+  since: number;
+}
+
+/** Espelha `TrustedPeer` em src-tauri/src/trust.rs. Datas em Unix, segundos. */
+export interface TrustedPeer {
+  id: PeerId;
+  addedAt: number;
+  lastSeen: number;
+}
+
+/** Espelha `KnownHost` em src-tauri/src/trust.rs. */
+export interface KnownHost {
+  id: PeerId;
+  lastSeen: number;
+}
+
+/** Espelha `PeersSnapshot` em src-tauri/src/peers.rs. */
+export interface PeersSnapshot {
+  pending: PendingRequest[];
+  invites: { hint: string; expiresAt: number; internet: boolean }[];
+  trusted: TrustedPeer[];
+}
+
+/** Espelha `InviteInfo` em src-tauri/src/peers.rs. */
+export interface InviteInfo {
+  link: string;
+  qrSvg: string | null;
+  hint: string;
+  expiresAt: number;
+  /** O convite permite conexão pela Internet (tem oferta WebRTC). */
+  internet: boolean;
+  /** O PC tem TURN configurado em network.json. */
+  turn: boolean;
+}
+
+export type FriendPhase =
+  | "idle"
+  | "discovering"
+  | "connecting"
+  | "awaitingHost"
+  | "waitingApproval"
+  | "connected"
+  | "rejected"
+  | "error"
+  | "ended";
+
+/** Espelha `LinkView` em src-tauri/src/stream/mod.rs: um par autenticado com quem dá para transmitir. */
+export interface StreamLink {
+  id: number;
+  peer: string;
+  fingerprint: string;
+  route: LinkKind;
+  /** "host" = o par entrou na sua sala; "guest" = você entrou na sala dele. */
+  role: "host" | "guest";
+}
+
+/** Espelha `ViewerView` em src-tauri/src/stream/mod.rs: um amigo na sua transmissão. */
+export interface StreamViewer {
+  linkId: number;
+  peer: string;
+  route: LinkKind;
+  /** "left" = saiu, recusou ou caiu; pode voltar enquanto a transmissão durar. */
+  phase: "invited" | "connecting" | "watching" | "left";
+  note: string | null;
+}
+
+/** Espelha `OutgoingView` em src-tauri/src/stream/mod.rs: a sua transmissão. */
+export interface StreamOutgoing {
+  sid: number;
+  /** "Tela inteira" ou o título da janela. */
+  source: string;
+  phase: "preparing" | "live";
+  encoder: string | null;
+  hardware: boolean | null;
+  width: number | null;
+  height: number | null;
+  warning: string | null;
+  /** Taxa de vídeo por amigo, em bit/s. */
+  bitrate: number;
+  viewers: StreamViewer[];
+}
+
+/** Espelha `IncomingView` em src-tauri/src/stream/mod.rs: um amigo transmitindo para você. */
+export interface StreamIncoming {
+  linkId: number;
+  sid: number;
+  peer: string;
+  route: LinkKind;
+  /** "left" = você saiu ou recusou; dá para voltar. */
+  phase: "offered" | "watching" | "left";
+  /** Resposta a "Voltar à transmissão": o player abre sozinho. */
+  rejoin: boolean;
+  /** Muda a cada oferta nova. */
+  offer: number;
+}
+
+/** Espelha `WindowInfo` em src-tauri/src/stream/mod.rs. */
+export interface StreamWindow {
+  id: number;
+  title: string;
+  process: string;
+  width: number;
+  height: number;
+  minimized: boolean;
+}
+
+/** Espelha `SourceList` em src-tauri/src/stream/mod.rs. */
+export interface StreamSources {
+  canCaptureWindows: boolean;
+  windows: StreamWindow[];
+}
+
+/** Espelha `CaptureSource` em src-tauri/src/stream/media.rs. */
+export type CaptureSource = { kind: "monitor" } | { kind: "window"; id: number };
+
+/** Espelha `StreamSnapshot` em src-tauri/src/stream/mod.rs. */
+export interface StreamSnapshot {
+  canSend: boolean;
+  links: StreamLink[];
+  outgoing: StreamOutgoing | null;
+  incoming: StreamIncoming | null;
+  notice: string | null;
+}
+
+/** Espelha `ViewerOffer` em src-tauri/src/stream/mod.rs. */
+export interface ViewerOffer {
+  sid: number;
+  sdp: string;
+  peer: string;
+  route: LinkKind;
+  iceServers: { urls: string[]; username?: string; credential?: string }[];
+}
+
+/** Espelha `ClientStatus` em src-tauri/src/friend.rs. */
+export interface FriendStatus {
+  phase: FriendPhase;
+  route: LinkKind | null;
+  host: string | null;
+  slot: number | null;
+  message: string | null;
+  answerCode: string | null;
 }

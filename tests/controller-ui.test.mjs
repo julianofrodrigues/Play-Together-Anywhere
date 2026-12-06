@@ -39,6 +39,7 @@ const TRIGGERS = ["lt", "rt"];
 const ROUTES = {
   "/": ["src-tauri/controller/index.html", "text/html; charset=utf-8"],
   "/controller.js": ["src-tauri/controller/controller.js", "text/javascript; charset=utf-8"],
+  "/gamepad-map.js": ["src-tauri/controller/gamepad-map.js", "text/javascript; charset=utf-8"],
   "/controller.css": ["src-tauri/controller/controller.css", "text/css; charset=utf-8"],
   "/tokens.css": ["src/styles/tokens.css", "text/css; charset=utf-8"],
 };
@@ -72,11 +73,13 @@ let browser;
 let initScriptId;
 
 /** Roda antes do controller.js: WebSocket falso, manete falsa e preferências salvas. */
-function initScript({ theme, mode }) {
+function initScript({ theme, mode, gamepads, keepStorage }) {
   return `
     try {
+      ${keepStorage ? "" : `localStorage.removeItem("pta.gamepads");`}
       ${theme === undefined ? "" : `localStorage.setItem("pta.theme", ${JSON.stringify(theme)});`}
       ${mode === undefined ? "" : `localStorage.setItem("pta.mode", ${JSON.stringify(mode)});`}
+      ${gamepads === undefined ? "" : `localStorage.setItem("pta.gamepads", ${JSON.stringify(gamepads)});`}
       sessionStorage.setItem("pta.resume", "chave-de-teste");
     } catch {}
     window.__sent = [];
@@ -100,7 +103,8 @@ function initScript({ theme, mode }) {
     window.WebSocket = FakeWebSocket;
     // Manete física falsa, controlada pelos testes por window.__pad.
     window.__pad = null;
-    Object.defineProperty(navigator, "getGamepads", { configurable: true, value: () => [window.__pad] });
+    // window.__pads (várias manetes) tem preferência sobre window.__pad.
+    Object.defineProperty(navigator, "getGamepads", { configurable: true, value: () => window.__pads || [window.__pad] });
     Element.prototype.requestFullscreen = () => Promise.resolve();
   `;
 }
@@ -503,6 +507,266 @@ describe("manete física (regressão)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Manetes não padrão, perfis e calibração
+// ---------------------------------------------------------------------------
+
+/** Liga uma manete falsa na página e espera o painel "Manete conectada" aparecer. */
+async function connectPad({ id = "Manete de teste", mapping = "standard", buttons = 17, axes = [0, 0, 0, 0] } = {}) {
+  await evaluate(`
+    window.__pad = { index: 0, id: ${JSON.stringify(id)}, connected: true, mapping: ${JSON.stringify(mapping)},
+      buttons: Array.from({ length: ${buttons} }, () => ({ pressed: false, value: 0 })), axes: ${JSON.stringify(axes)} };
+    true`);
+  await waitFor(`!document.getElementById("physical").hidden`, "manete detectada");
+}
+const setPadButton = (i, on) => evaluate(`window.__pad.buttons[${i}] = { pressed: ${on}, value: ${on ? 1 : 0} }; true`);
+const setPadAxis = (i, v) => evaluate(`window.__pad.axes[${i}] = ${v}; true`);
+
+/** Espera uma expressão da página ficar verdadeira (até ~3 s). */
+async function waitFor(expr, what) {
+  for (let i = 0; i < 60; i++) {
+    if (await evaluate(expr)) return;
+    await sleep(50);
+  }
+  throw new Error(`tempo esgotado esperando: ${what}`);
+}
+
+/** Abre a calibração e espera a medição de repouso terminar. */
+async function openCalibration(buttonId) {
+  await evaluate(`document.getElementById(${JSON.stringify(buttonId)}).click(); true`);
+  await waitFor(`!document.getElementById("cal-msg").textContent.startsWith("Medindo")`, "medição de repouso");
+}
+
+async function tapPad(i) {
+  await setPadButton(i, true);
+  await sleep(80);
+  await setPadButton(i, false);
+  await sleep(80);
+}
+
+describe("manete física: perfis e normalização", () => {
+  test("DirectInput não padrão: botão 1 vira A e o chapéu do eixo 9 vira D-Pad", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    const axes = Array.from({ length: 10 }, () => 0);
+    axes[9] = 9 / 7; // chapéu solto
+    await connectPad({ id: "USB Gamepad", mapping: "", buttons: 13, axes });
+    await sleep(120);
+    assert.equal(await evaluate(`document.getElementById("gp-profile").value`), "auto");
+    assert.match(await evaluate(`document.getElementById("gp-profile").selectedOptions[0].textContent`), /DirectInput/);
+    await setPadButton(1, true);
+    await setPadAxis(9, -1); // cima
+    await sleep(80);
+    assert.equal((await lastPacket()).buttons, BTN.A | BTN.DPAD_UP);
+    assert.match(await evaluate(`document.getElementById("gp-live").textContent`), /A.*D-Pad ↑|D-Pad ↑.*A/);
+  });
+
+  test("Ace Pocket (layout Switch): o botão de baixo da manete é o A da tela", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    await connectPad({ id: "AceGamer Pocket Controller" });
+    await sleep(120);
+    assert.match(await evaluate(`document.getElementById("gp-profile").selectedOptions[0].textContent`), /Switch/);
+    await setPadButton(1, true); // índice do "B" (posição de baixo no layout Switch)
+    await sleep(80);
+    assert.equal((await lastPacket()).buttons, BTN.A);
+  });
+
+  test("trocar o perfil na lista vale na hora e fica salvo para este gamepad.id", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    await connectPad({ id: "AceGamer Pocket Controller" });
+    await sleep(120);
+    await evaluate(`const s = document.getElementById("gp-profile"); s.value = "standard"; s.dispatchEvent(new Event("change")); true`);
+    await setPadButton(0, true);
+    await sleep(80);
+    assert.equal((await lastPacket()).buttons, BTN.A);
+    const saved = JSON.parse(await evaluate(`localStorage.getItem("pta.gamepads")`));
+    assert.deepEqual(saved, [["AceGamer Pocket Controller", { selected: "standard" }]]);
+  });
+
+  test("calibração: aperta na manete o botão de cada passo, salva e continua valendo depois de recarregar", async () => {
+    await openController({ theme: "dark-redmagic", mode: "dinput" });
+    await connectPad({ id: "Controle Estranho" });
+    await sleep(120);
+    await openCalibration("gp-calibrate");
+    assert.equal(await evaluate(`document.getElementById("calibration").hidden`), false);
+    assert.match(await evaluate(`document.getElementById("cal-step").textContent`), /✕ \(o de baixo/);
+
+    await clearPackets();
+    // Passos 1-4: ✕ ○ □ △ recebem os botões 7, 6, 5, 4 da manete.
+    for (const [n, i] of [7, 6, 5, 4].entries()) {
+      await tapPad(i);
+      await waitFor(`document.getElementById("cal-progress").textContent.startsWith("Passo ${n + 2} ")`, `passo ${n + 2}`);
+    }
+    // Durante a calibração nada vai para o jogo.
+    assert.ok((await packets()).every((p) => p.buttons === 0), "nenhum botão enviado ao PC durante a calibração");
+    // O mesmo botão duas vezes é recusado.
+    await tapPad(7);
+    await waitFor(`document.getElementById("cal-msg").textContent.includes("já está em ✕")`, "aviso de botão repetido");
+    // O resto é pulado.
+    const remaining = await evaluate(`(() => { const t = document.getElementById("cal-progress").textContent; const [, a, b] = /Passo (\\d+) de (\\d+)/.exec(t); return b - a + 1; })()`);
+    for (let k = 0; k < remaining; k++) await evaluate(`document.getElementById("cal-skip").click(); true`);
+    assert.equal(await evaluate(`document.getElementById("calibration").hidden`), true);
+    assert.equal(await evaluate(`document.getElementById("gp-profile").value`), "custom");
+
+    await setPadButton(7, true);
+    await sleep(80);
+    assert.equal((await lastPacket()).buttons, BTN.A, "botão 7 agora é ✕/A");
+    await setPadButton(7, false);
+    await setPadButton(0, true);
+    await sleep(80);
+    assert.equal((await lastPacket()).buttons, 0, "botão 0 não foi calibrado");
+
+    // Recarrega mantendo o localStorage: a calibração continua.
+    await openController({ theme: "dark-redmagic", mode: "dinput", keepStorage: true });
+    await connectPad({ id: "Controle Estranho" });
+    await sleep(120);
+    await setPadButton(6, true);
+    await sleep(80);
+    assert.equal((await lastPacket()).buttons, BTN.B);
+  });
+
+  test("calibrar só L2/R2 em eixos (repouso -1 começando em 0, e repouso +1) mantém o resto do perfil", async () => {
+    await openController({ theme: "dark-redmagic", mode: "dinput" });
+    // L2 no eixo 4: o Chrome reporta 0 até o primeiro movimento (repouso real -1).
+    // R2 no eixo 5: invertido, repousa em +1 e vai a -1.
+    await connectPad({ id: "Pocket Teste", axes: [0, 0, 0, 0, 0, 1] });
+    await sleep(120);
+    await openCalibration("gp-calibrate-triggers");
+    assert.match(await evaluate(`document.getElementById("cal-step").textContent`), /gatilho traseiro ESQUERDO .*L2 \/ ZL/);
+    assert.match(await evaluate(`document.getElementById("cal-progress").textContent`), /Passo 1 de 2/);
+
+    await setPadAxis(4, 1); // aperta L2
+    await sleep(120);
+    assert.equal(await evaluate(`document.getElementById("cal-msg").textContent`), "Agora solte.");
+    await setPadAxis(4, -1); // solta: para no repouso de verdade
+    await sleep(200);
+    assert.match(await evaluate(`document.getElementById("cal-progress").textContent`), /Passo 2 de 2/);
+    await setPadAxis(5, -1); // aperta R2
+    await sleep(120);
+    await setPadAxis(5, 1);
+    await sleep(200);
+    assert.equal(await evaluate(`document.getElementById("calibration").hidden`), true);
+
+    const saved = JSON.parse(await evaluate(`localStorage.getItem("pta.gamepads")`));
+    assert.deepEqual(saved[0][1].custom.triggers, { LT: [{ a: 4, dir: 1, rest: -1 }], RT: [{ a: 5, dir: -1, rest: -1 }] });
+
+    // Em repouso, nada dispara; meio curso = metade; o resto do perfil continua.
+    await clearPackets();
+    await sleep(1100); // espera o sinal de vida
+    let p = await lastPacket();
+    assert.deepEqual([p.lt, p.rt, p.buttons], [0, 0, 0], "sem gatilho fantasma");
+    await setPadAxis(4, 0);
+    await setPadAxis(5, -1);
+    await setPadButton(0, true);
+    await sleep(80);
+    p = await lastPacket();
+    assert.ok(p.lt >= 126 && p.lt <= 129, `L2 pela metade: ${p.lt}`);
+    assert.equal(p.rt, 255);
+    assert.equal(p.buttons, BTN.A, "✕ continua no perfil automático");
+  });
+
+  test("calibrar L2/R2 que chegam em buttons[] só com pressed (valor baixo)", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    await connectPad({ id: "Pocket Botões", buttons: 20 });
+    await sleep(120);
+    await openCalibration("gp-calibrate-triggers");
+    for (const i of [18, 19]) {
+      await evaluate(`window.__pad.buttons[${i}] = { pressed: true, value: 0 }; true`);
+      await sleep(80);
+      await setPadButton(i, false);
+      await sleep(80);
+    }
+    assert.equal(await evaluate(`document.getElementById("calibration").hidden`), true);
+    await evaluate(`window.__pad.buttons[19] = { pressed: true, value: 0 }; true`);
+    await sleep(80);
+    assert.equal((await lastPacket()).rt, 255);
+  });
+
+  test("diagnóstico ao vivo mostra os índices crus: botões altos (b17), eixos (a6) e sensores ignorados", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    await connectPad({ id: "AceGamer Pocket Controller", buttons: 20, axes: [0, 0, 0, 0, 0, 0, -1, 0] });
+    // a7 varia sozinho (sensor) desde o início.
+    await evaluate(`window.__noise = setInterval(() => { window.__pad.axes[7] = Math.random() - 0.5; }, 10); true`);
+    await waitFor(`document.getElementById("gp-diag").textContent.includes("Botões: nenhum")`, "fim da medição de repouso");
+    const diag = () => evaluate(`document.getElementById("gp-diag").textContent`);
+    assert.match(await diag(), /20 botões, 8 eixos/);
+    assert.match(await diag(), /Sensores ignorados: a7/);
+    await setPadButton(17, true);
+    await setPadAxis(6, 1);
+    await evaluate(`window.__pad.buttons[18] = { pressed: false, touched: true, value: 0 }; true`);
+    await sleep(250);
+    assert.match(await diag(), /Botões: b17 b18\(toque\)/);
+    assert.match(await diag(), /Eixos: a6=\+1\.00/);
+    assert.doesNotMatch(await diag(), /a7=/, "sensor não aparece como eixo ativo");
+    await evaluate("clearInterval(window.__noise); true");
+  });
+
+  test("diagnóstico mostra uma segunda manete (Select/Start que vêm em outro dispositivo)", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    await evaluate(`
+      const mk = (index, id, n) => ({ index, id, connected: true, mapping: "", buttons: Array.from({ length: n }, () => ({ pressed: false, value: 0 })), axes: [0, 0] });
+      window.__pads = [mk(0, "AceGamer Pocket Controller", 17), mk(1, "AceGamer Consumer Control <b>x</b>", 4)];
+      true`);
+    await waitFor(`document.getElementById("gp-other").textContent.includes("nenhum")`, "segunda manete medida");
+    await evaluate(`window.__pads[1].buttons[2] = { pressed: true, value: 1 }; true`);
+    await sleep(250);
+    const other = await evaluate(`document.getElementById("gp-other").textContent`);
+    assert.match(other, /Outra manete \[1\] AceGamer Consumer Control <b>x<\/b>: Botões: b2/);
+    assert.equal(await evaluate(`document.querySelectorAll("#gp-other b").length`), 0, "nome exibido como texto");
+  });
+
+  test("REPRODUÇÃO: com giroscópio (eixos que nunca param), Select e os gatilhos ainda são capturados", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    const axes = Array.from({ length: 14 }, () => 0);
+    await connectPad({ id: "AceGamer Pocket Controller", buttons: 22, axes });
+    // a8..a13: giroscópio e acelerômetro, mudando a cada 10 ms.
+    await evaluate(`window.__noise = setInterval(() => { for (let j = 8; j < 14; j++) window.__pad.axes[j] = Math.sin(performance.now() / 50 + j) * 0.4; }, 10); true`);
+    await sleep(150);
+    await openCalibration("gp-calibrate-triggers");
+    // L2 no botão 21 (índice alto); R2 no eixo 6 (repouso 0 do Chrome, solta em -1).
+    await tapPad(21);
+    await setPadAxis(6, 1);
+    await sleep(150);
+    await setPadAxis(6, -1);
+    await waitFor(`document.getElementById("calibration").hidden`, "fim da calibração dos gatilhos");
+    await evaluate("clearInterval(window.__noise); true");
+    const saved = JSON.parse(await evaluate(`localStorage.getItem("pta.gamepads")`));
+    assert.deepEqual(saved[0][1].custom.triggers, { LT: [{ b: 21 }], RT: [{ a: 6, dir: 1, rest: -1 }] });
+  });
+
+  test("cancelar a calibração não salva nada", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    await connectPad({ id: "Outro" });
+    await sleep(120);
+    await evaluate(`document.getElementById("gp-calibrate").click(); true`);
+    await sleep(80);
+    await tapPad(9);
+    await evaluate(`document.getElementById("cal-cancel").click(); true`);
+    assert.equal(await evaluate(`localStorage.getItem("pta.gamepads")`), null);
+    await setPadButton(0, true);
+    await sleep(80);
+    assert.equal((await lastPacket()).buttons, BTN.A, "segue no perfil padrão");
+  });
+
+  test("analógico parado com ruído não gera pacotes; mexendo, no máximo ~60 por segundo", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    await connectPad();
+    await sleep(150);
+    // Ruído de repouso dentro da zona morta, mudando a cada 2 ms.
+    await evaluate(`window.__noise = setInterval(() => { window.__pad.axes = [Math.random() * 0.1 - 0.05, Math.random() * 0.1 - 0.05, 0, 0]; }, 2); true`);
+    await clearPackets();
+    await sleep(1000);
+    const idle = (await packets()).length;
+    assert.ok(idle <= 2, `parado: ${idle} pacotes (só o sinal de vida)`);
+    // Movimento real e rápido: limitado pelo intervalo mínimo de envio.
+    await evaluate(`clearInterval(window.__noise); window.__noise = setInterval(() => { window.__pad.axes = [Math.random() * 2 - 1, Math.random() * 2 - 1, 0, 0]; }, 2); true`);
+    await clearPackets();
+    await sleep(1000);
+    await evaluate("clearInterval(window.__noise); true");
+    const moving = (await packets()).length;
+    assert.ok(moving > 10 && moving <= 63, `mexendo: ${moving} pacotes em 1 s`);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Segurança
 // ---------------------------------------------------------------------------
 
@@ -514,6 +778,37 @@ describe("segurança", () => {
     assert.match(await evaluate("window.__urls[0]"), /[?&]mode=xinput(&|$)/);
     assert.equal(await evaluate("document.querySelectorAll('img, script:not([src])').length"), 0);
     assert.equal(await evaluate("window.__xss"), undefined);
+  });
+
+  test("nome malicioso da manete aparece como texto, sem virar HTML", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput" });
+    await connectPad({ id: '<img src=x onerror="window.__xss=1"><script>window.__xss=1</script>' });
+    await sleep(150);
+    assert.match(await evaluate(`document.getElementById("physical-name").textContent`), /<img src=x/);
+    assert.equal(await evaluate("document.querySelectorAll('#physical img, #physical script').length"), 0);
+    assert.equal(await evaluate("window.__xss"), undefined);
+  });
+
+  test("perfis de manete adulterados no localStorage são ignorados", async () => {
+    const evil = JSON.stringify([
+      ["Manete de teste", { selected: "custom", custom: { buttons: { A: [{ b: 99999 }], HOME: [{ b: "0" }] } } }],
+      ["__proto__", { selected: "standard" }],
+    ]);
+    await openController({ theme: "dark-redmagic", mode: "xinput", gamepads: evil });
+    await connectPad();
+    await sleep(150);
+    assert.equal(await evaluate(`document.getElementById("gp-profile").value`), "auto");
+    await setPadButton(0, true);
+    await sleep(80);
+    assert.equal((await lastPacket()).buttons, BTN.A, "perfil padrão em uso");
+    assert.equal(await evaluate("({}).selected"), undefined);
+  });
+
+  test("JSON quebrado no localStorage não impede o controle de funcionar", async () => {
+    await openController({ theme: "dark-redmagic", mode: "xinput", gamepads: "{ isto não é json" });
+    await connectPad();
+    await sleep(150);
+    assert.equal(await evaluate(`document.getElementById("touch").hidden`), true);
   });
 
   test("nenhuma violação da CSP do servidor ao usar o controle", async () => {

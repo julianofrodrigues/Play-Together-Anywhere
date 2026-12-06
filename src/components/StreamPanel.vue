@@ -1,0 +1,264 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import type { StreamSnapshot, StreamViewer } from "../types";
+import ConnectionBadge from "./ConnectionBadge.vue";
+
+const props = defineProps<{
+  snapshot: StreamSnapshot | null;
+  error: string | null;
+  busy: boolean;
+  /** O player está aberto, mas escondido (Esc). */
+  minimized: boolean;
+}>();
+const emit = defineEmits<{
+  setup: [];
+  stop: [];
+  invite: [linkId: number];
+  watch: [];
+  refuse: [sid: number];
+  restore: [];
+  rejoin: [sid: number];
+  dismiss: [sid: number];
+  clearNotice: [];
+}>();
+
+const outgoing = computed(() => props.snapshot?.outgoing ?? null);
+const incoming = computed(() => props.snapshot?.incoming ?? null);
+/** Aviso "Assistir / Recusar" (não aparece quando a oferta é resposta a "Voltar"). */
+const offer = computed(() => (incoming.value?.phase === "offered" && !incoming.value.rejoin ? incoming.value : null));
+/** Amigos conectados que ainda não estão na transmissão. */
+const others = computed(() => {
+  const inside = new Set(outgoing.value?.viewers.map((v) => v.linkId) ?? []);
+  return (props.snapshot?.links ?? []).filter((l) => !inside.has(l.id));
+});
+
+const viewerText: Record<StreamViewer["phase"], string> = {
+  invited: "convidado",
+  connecting: "conectando…",
+  watching: "assistindo",
+  left: "saiu",
+};
+</script>
+
+<template>
+  <section class="panel" aria-labelledby="stream-title">
+    <div class="panel__inner stream">
+      <div class="stream__head">
+        <h2 id="stream-title" class="label">Transmissão de tela</h2>
+        <button
+          v-if="!outgoing"
+          class="btn"
+          type="button"
+          :disabled="busy || !snapshot?.links.length || !snapshot?.canSend"
+          :title="snapshot?.canSend ? '' : 'A captura de tela só existe no Windows.'"
+          @click="emit('setup')"
+        >
+          📺 Transmitir
+        </button>
+        <button v-else class="btn btn--ghost" type="button" :disabled="busy" @click="emit('stop')">⏹ Parar transmissão</button>
+      </div>
+
+      <p v-if="!snapshot?.links.length" class="hint">
+        Conecte-se com amigos (convite ou "Entrar na sala de um amigo") para transmitir uma janela para eles, ou assistir
+        à deles. Vale nos dois sentidos.
+      </p>
+
+      <!-- A sua transmissão -->
+      <template v-if="outgoing">
+        <p class="status" role="status">
+          <strong>{{ outgoing.phase === "live" ? "🔴 Ao vivo" : "Preparando…" }}</strong>
+          · {{ outgoing.source }}
+          <template v-if="outgoing.phase === 'live'">
+            · {{ outgoing.width }}×{{ outgoing.height }} · {{ outgoing.encoder }} ({{ outgoing.hardware ? "GPU" : "software" }})
+            · {{ Math.round(outgoing.bitrate / 1_000_000) }} Mbit/s por amigo
+          </template>
+        </p>
+        <ul class="list" aria-label="Quem está na transmissão">
+          <li v-for="v in outgoing.viewers" :key="v.linkId">
+            <div class="who">
+              <strong>{{ v.peer }}</strong>
+              <span class="hint">
+                <ConnectionBadge :link="v.route" />
+                <span :class="`phase phase--${v.phase}`">{{ viewerText[v.phase] }}</span>
+                <span v-if="v.note">· {{ v.note }}</span>
+              </span>
+            </div>
+            <button v-if="v.phase === 'left'" class="btn btn--ghost" type="button" :disabled="busy" @click="emit('invite', v.linkId)">
+              Convidar de novo
+            </button>
+          </li>
+          <li v-for="l in others" :key="`o-${l.id}`">
+            <div class="who">
+              <strong>{{ l.peer }}</strong>
+              <span class="hint"><ConnectionBadge :link="l.route" /> não está na transmissão</span>
+            </div>
+            <button class="btn btn--ghost" type="button" :disabled="busy" @click="emit('invite', l.id)">Convidar</button>
+          </li>
+        </ul>
+        <p v-if="outgoing.warning" class="warn">{{ outgoing.warning }}</p>
+      </template>
+
+      <!-- Pares conectados (sem transmissão sua) -->
+      <ul v-else-if="snapshot?.links.length" class="list">
+        <li v-for="l in snapshot.links" :key="l.id">
+          <div class="who">
+            <strong>{{ l.peer }}</strong>
+            <span class="hint">
+              <ConnectionBadge :link="l.route" />
+              {{ l.role === "host" ? "está na sua sala" : "é o dono da sala" }}
+            </span>
+          </div>
+        </li>
+      </ul>
+
+      <!-- A transmissão de um amigo para você -->
+      <div v-if="incoming && (incoming.phase === 'left' || minimized)" class="back">
+        <span>
+          <strong>{{ incoming.peer }}</strong> está transmitindo
+          <template v-if="minimized"> (player minimizado)</template>.
+        </span>
+        <button v-if="minimized" class="btn" type="button" @click="emit('restore')">▶ Voltar à transmissão</button>
+        <template v-else>
+          <button class="btn" type="button" :disabled="busy" @click="emit('rejoin', incoming.sid)">▶ Voltar à transmissão</button>
+          <button class="btn btn--ghost" type="button" aria-label="Esconder aviso" @click="emit('dismiss', incoming.sid)">✕</button>
+        </template>
+      </div>
+
+      <p v-if="error" class="warn" role="alert">{{ error }}</p>
+      <p v-if="snapshot?.notice" class="hint notice">
+        {{ snapshot.notice }}
+        <button class="btn btn--ghost btn--tiny" type="button" @click="emit('clearNotice')">OK</button>
+      </p>
+    </div>
+  </section>
+
+  <div v-if="offer" class="offer" role="region" aria-label="Transmissão recebida">
+    <article class="panel offer__card" role="alertdialog" aria-labelledby="offer-title">
+      <div class="panel__inner offer__inner">
+        <p class="label">Transmissão de tela</p>
+        <p id="offer-title" class="offer__name">{{ offer.peer }} quer transmitir para você</p>
+        <p class="hint">
+          <ConnectionBadge :link="offer.route" /> Abre em tela cheia. Suas manetes passam a controlar o jogo dele.
+        </p>
+        <div class="offer__actions">
+          <button class="btn" type="button" @click="emit('watch')">Assistir</button>
+          <button class="btn btn--ghost" type="button" @click="emit('refuse', offer.sid)">Recusar</button>
+        </div>
+      </div>
+    </article>
+  </div>
+</template>
+
+<style scoped>
+.stream {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.stream__head {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list li {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.who {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  word-break: break-all;
+}
+
+.hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.status {
+  font-size: var(--text-sm);
+  word-break: break-word;
+}
+
+.phase--watching {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.phase--left {
+  color: var(--text-muted);
+}
+
+.back {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  box-shadow: inset 0 0 0 1px var(--accent-bright);
+}
+
+.back span {
+  margin-right: auto;
+}
+
+.warn {
+  font-size: var(--text-sm);
+  color: var(--danger);
+}
+
+.btn--ghost {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.btn--tiny {
+  padding: 0 var(--space-2);
+}
+
+.offer {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 60;
+  width: min(380px, calc(100vw - 32px));
+}
+
+.offer__card {
+  box-shadow: var(--glow);
+}
+
+.offer__inner {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.offer__name {
+  font-size: var(--text-lg);
+  font-weight: 700;
+  word-break: break-word;
+}
+
+.offer__actions {
+  display: flex;
+  gap: var(--space-3);
+}
+</style>

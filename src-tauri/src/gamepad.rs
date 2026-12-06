@@ -10,7 +10,7 @@
 //! para o relatório do DualShock 4 (`to_ds4`) não depende de plataforma, para
 //! poder ser testada em qualquer sistema.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -187,6 +187,8 @@ pub struct MockPadHandle {
     pub state: Arc<Mutex<PadState>>,
     /// Passa a `false` quando o controle é desconectado (drop).
     pub plugged: Arc<AtomicBool>,
+    /// Quantas vezes o estado foi enviado ao controle.
+    pub updates: Arc<AtomicUsize>,
 }
 
 #[cfg_attr(all(windows, not(test)), allow(dead_code))]
@@ -197,6 +199,10 @@ impl MockPadHandle {
 
     pub fn is_plugged(&self) -> bool {
         self.plugged.load(Ordering::SeqCst)
+    }
+
+    pub fn update_count(&self) -> usize {
+        self.updates.load(Ordering::SeqCst)
     }
 }
 
@@ -233,6 +239,7 @@ impl PadBackend for MockBackend {
             kind,
             state: Arc::new(Mutex::new(PadState::default())),
             plugged: Arc::new(AtomicBool::new(true)),
+            updates: Arc::new(AtomicUsize::new(0)),
         };
         self.pads.lock().unwrap_or_else(|p| p.into_inner()).push(handle.clone());
         Ok(Box::new(MockPad(handle)))
@@ -242,6 +249,7 @@ impl PadBackend for MockBackend {
 impl VirtualPad for MockPad {
     fn update(&mut self, state: &PadState) -> Result<(), String> {
         *self.0.state.lock().unwrap_or_else(|p| p.into_inner()) = *state;
+        self.0.updates.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "play-together-anywhere"
-version = "0.2.1"
+version = "0.4.1"
 description = "Play Together Anywhere"
 edition = "2021"
 rust-version = "1.77"
@@ -25,19 +25,25 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 # Servidor LAN (HTTP + WebSocket) para os controles de celular.
 axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "ws", "query"] }
-tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros"] }
+tokio = { version = "1", features = ["net", "time", "sync", "rt", "rt-multi-thread", "macros"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 local-ip-address = "0.6"
+# Convites entre amigos (v0.3.0): hash do convite, texto do link, cliente WebSocket (LAN) e WebRTC (Internet P2P).
+bytes = "1"
+sha2 = "0.10"
+base64 = "0.22"
+tokio-tungstenite = "0.24"
+webrtc = "0.14"
+# Streaming (v0.4.0): Opus em Rust puro (sem cmake) e H.264 pelo Media Foundation do Windows.
+unsafe-libopus = "0.2"
 
 # Gamepad virtual (ViGEmBus) só existe no Windows.
 [target.'cfg(windows)'.dependencies]
 # "unstable_ds4" libera o envio de estado ao DualShock 4 virtual (modo D-Input).
 vigem-client = { version = "0.1", features = ["unstable_ds4"] }
-
-[dev-dependencies]
-# Cliente WebSocket para o teste ponta a ponta do servidor (mesma versão usada pelo axum 0.7).
-tokio-tungstenite = "0.24"
+# Captura de janela (v0.4.0): Windows Graphics Capture (WinRT) e lista de janelas.
+windows = { version = "0.61", features = ["Foundation", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT", "Win32_System_WinRT_Graphics_Capture", "Win32_System_WinRT_Direct3D11", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Shell_PropertiesSystem"] }
 
 [profile.release]
 panic = "abort"
@@ -45,3 +51,15 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# A conversão de cor (um laço por pixel, ~120 milhões por segundo em 1080p60)
+# e o Opus ficam bem mais rápidos otimizados para velocidade.
+[profile.release.package.play-together-anywhere]
+opt-level = 3
+
+[profile.release.package.unsafe-libopus]
+opt-level = 3
+
+# Nos testes, o Opus e a conversão sem otimização seriam lentos demais para o teste de ponta a ponta.
+[profile.dev.package.unsafe-libopus]
+opt-level = 2

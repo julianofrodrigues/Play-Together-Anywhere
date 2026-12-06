@@ -1,7 +1,7 @@
 {
   "name": "play-together-anywhere",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.4.1",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -12,7 +12,9 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
-    "test:controller": "node --test tests/controller-ui.test.mjs",
+    "test:controller": "node --test tests/gamepad-map.test.mjs tests/controller-ui.test.mjs",
+    "test:friend": "node --test tests/friend-packet.test.mjs",
+    "test:stream": "node --test tests/stream-metrics.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

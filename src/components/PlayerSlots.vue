@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import type { ControllerDevice, ControllersSnapshot } from "../types";
+import ConnectionBadge from "./ConnectionBadge.vue";
 
 defineProps<{ snapshot: ControllersSnapshot | null; error: string | null }>();
 const emit = defineEmits<{ move: [id: string, slot: number]; disconnect: [id: string] }>();
@@ -66,9 +67,10 @@ function onSelect(id: string, e: Event): void {
           >
             <p class="slot__name">{{ s.device.name }}</p>
             <p class="badges">
-              <span class="badge" :class="{ 'badge--accent': s.device.method === 'qr' }">
-                {{ s.device.method === "qr" ? "QR Code" : "Código" }}
+              <span class="badge" :class="{ 'badge--accent': s.device.method !== 'code' }">
+                {{ s.device.method === "qr" ? "QR Code" : s.device.method === "friend" ? "Amigo (Nick#ID)" : "Código" }}
               </span>
+              <ConnectionBadge v-if="s.device.method === 'friend'" :link="s.device.link" />
               <span class="badge">{{ s.device.source === "gamepad" ? "🎮 Manete física" : "👆 Toque" }}</span>
               <span class="badge" :title="modeTitle(s.device.mode)">
                 {{ s.device.mode === "dinput" ? "D-Input (PS4)" : "XInput (Xbox)" }}

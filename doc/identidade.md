@@ -38,9 +38,17 @@ Um único segredo no cofre nativo do sistema:
 
 O código usa o trait `Vault`. Em produção, `OsVault` usa o cofre do SO. Nos testes, `MemoryVault` guarda em memória.
 
+## Assinatura (v0.3.0)
+
+- `IdentityService::sign(mensagem)` assina com a chave privada (Ed25519) e devolve a assinatura em hex (128 caracteres). A chave é lida do cofre só durante a chamada e não sai do backend.
+- `verify_signature(chave_pública, mensagem, assinatura)` usa `verify_strict` (recusa assinaturas maleáveis).
+- Sem identidade criada, `sign` falha com "Crie sua identidade (Nick#ID)…" (`IdentityError::Missing`).
+- O uso da assinatura no convite de amigos está em [protocolo.md](protocolo.md), seção "Convite de amigo".
+- Para a rede, a chave pública deve estar em **hex minúsculo** (`PeerId::validate`): a mesma chave não pode aparecer com duas grafias.
+
 ## Limitações conhecidas
 
 - Não há exportação nem backup da identidade. Perdendo o item do cofre, a identidade se perde.
 - Não há troca de Nick depois da criação.
-- A chave privada ainda não é usada para nada (assinaturas virão com a parte de rede).
+- O Nick#ID é escolhido pela pessoa e não é único: quem identifica de verdade é a chave pública (impressão digital). A lista de confiáveis (`trust.json`) guarda Nick#ID e chave juntos.
 - Segredos em memória não são zerados após o uso.

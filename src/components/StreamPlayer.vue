@@ -1,0 +1,426 @@
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { StreamIncoming, ViewerOffer } from "../types";
+import { buildPacket, samePacket } from "../composables/friendPacket";
+import {
+  inputMessage,
+  preferStereoOpus,
+  readMetrics,
+  routeLabel,
+  type StatsCursor,
+  type StreamMetrics,
+} from "../composables/streamMetrics";
+import { streamViewerActive } from "../composables/useStream";
+
+/**
+ * `minimized`: o player fica escondido, mas a conexão continua aberta (Esc).
+ * Ao voltar, a imagem reaparece na hora, sem reconectar.
+ */
+const props = defineProps<{ incoming: StreamIncoming; minimized: boolean }>();
+const emit = defineEmits<{ minimize: []; left: [] }>();
+
+const METRICS_KEY = "pta.stream.metrics";
+const INPUT_POLL_MS = 8;
+/** Reenvia o estado mesmo sem mudança: o canal "input" não retransmite pacotes perdidos. */
+const INPUT_HEARTBEAT_MS = 100;
+const GATHER_TIMEOUT_MS = 5000;
+
+const video = ref<HTMLVideoElement | null>(null);
+const phase = ref<"connecting" | "playing" | "failed">("connecting");
+const message = ref<string | null>(null);
+const showMetrics = ref(localStorage.getItem(METRICS_KEY) === "1");
+const metrics = ref<StreamMetrics | null>(null);
+const pads = ref(0);
+const needsClick = ref(false);
+const controlsVisible = ref(true);
+
+let pc: RTCPeerConnection | null = null;
+let input: RTCDataChannel | null = null;
+let statsTimer: ReturnType<typeof setInterval> | undefined;
+let inputTimer: ReturnType<typeof setInterval> | undefined;
+let hideTimer: ReturnType<typeof setTimeout> | undefined;
+let cursor: StatsCursor | null = null;
+let closed = false;
+let seq = 0;
+const lastPacket: (Uint8Array | null)[] = [null, null, null, null];
+const lastSent = [0, 0, 0, 0];
+
+function errorMessage(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : "Erro desconhecido.";
+}
+
+function toggleMetrics(): void {
+  showMetrics.value = !showMetrics.value;
+  localStorage.setItem(METRICS_KEY, showMetrics.value ? "1" : "0");
+}
+
+function poke(): void {
+  controlsVisible.value = true;
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => (controlsVisible.value = false), 2500);
+}
+
+function onKey(e: KeyboardEvent): void {
+  if (props.minimized) return;
+  if (e.key === "Escape") {
+    // Esc só minimiza: sair de verdade é o botão "Sair da transmissão".
+    e.preventDefault();
+    emit("minimize");
+  } else if (e.key === "F2") {
+    e.preventDefault();
+    toggleMetrics();
+  }
+}
+
+/** Manetes com layout padrão ligadas a este PC, na ordem em que o navegador as numerou (até 4). */
+function localPads(): Gamepad[] {
+  const list: Gamepad[] = [];
+  for (const gp of navigator.getGamepads?.() ?? []) {
+    if (gp && gp.connected && gp.mapping === "standard") list.push(gp);
+  }
+  return list.slice(0, 4);
+}
+
+/** Manda um pacote neutro para cada manete que estava ativa (solta botões e alavancas). */
+function releaseInputs(): void {
+  if (input?.readyState !== "open") return;
+  for (let i = 0; i < 4; i++) {
+    if (lastPacket[i]) input.send(inputMessage(i, buildPacket(null, seq++)));
+    lastPacket[i] = null;
+  }
+}
+
+function sendInputs(): void {
+  // Minimizado, as manetes não vão para o jogo (o personagem fica parado).
+  if (!input || input.readyState !== "open" || props.minimized) return;
+  const list = localPads();
+  pads.value = list.length;
+  const now = performance.now();
+  for (let i = 0; i < 4; i++) {
+    const gp = list[i] ?? null;
+    // Manete desligada: manda um pacote neutro uma vez para soltar os botões.
+    if (!gp && !lastPacket[i]) continue;
+    const packet = buildPacket(gp, seq++);
+    const changed = !samePacket(lastPacket[i], packet);
+    if (!changed && now - lastSent[i] < INPUT_HEARTBEAT_MS) continue;
+    input.send(inputMessage(i, packet));
+    lastSent[i] = now;
+    lastPacket[i] = gp ? packet : null;
+  }
+}
+
+async function updateStats(): Promise<void> {
+  if (!pc) return;
+  try {
+    const report = await pc.getStats();
+    const r = readMetrics(report.values() as Iterable<Record<string, unknown> & { type: string; id: string }>, cursor);
+    cursor = r.cursor;
+    metrics.value = r.metrics;
+  } catch {
+    // A conexão pode ter fechado entre uma leitura e outra.
+  }
+}
+
+async function waitForIce(conn: RTCPeerConnection): Promise<void> {
+  if (conn.iceGatheringState === "complete") return;
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      if (conn.iceGatheringState === "complete") {
+        conn.removeEventListener("icegatheringstatechange", done);
+        resolve();
+      }
+    };
+    conn.addEventListener("icegatheringstatechange", done);
+    setTimeout(resolve, GATHER_TIMEOUT_MS);
+  });
+}
+
+async function play(): Promise<void> {
+  try {
+    await video.value?.play();
+    needsClick.value = false;
+  } catch {
+    // Política de reprodução automática: precisa de um clique para liberar o som.
+    needsClick.value = true;
+  }
+}
+
+async function connect(): Promise<void> {
+  const offer = await invoke<ViewerOffer>("stream_viewer_offer", { sid: props.incoming.sid });
+  if (closed) return;
+  const conn = new RTCPeerConnection({ iceServers: offer.iceServers });
+  pc = conn;
+  const stream = new MediaStream();
+
+  conn.ontrack = (e) => {
+    stream.addTrack(e.track);
+    // Menor atraso possível no buffer de recepção (Chromium/WebView2).
+    const r = e.receiver as RTCRtpReceiver & { jitterBufferTarget?: number; playoutDelayHint?: number };
+    try {
+      r.jitterBufferTarget = 0;
+    } catch {
+      /* propriedade ausente em versões antigas */
+    }
+    try {
+      r.playoutDelayHint = 0;
+    } catch {
+      /* idem */
+    }
+    if (video.value && video.value.srcObject !== stream) {
+      video.value.srcObject = stream;
+      void play();
+    }
+  };
+  conn.ondatachannel = (e) => {
+    if (e.channel.label === "input") {
+      input = e.channel;
+      input.binaryType = "arraybuffer";
+    }
+  };
+  conn.onconnectionstatechange = () => {
+    if (conn.connectionState === "connected") {
+      phase.value = "playing";
+      message.value = null;
+    } else if (conn.connectionState === "failed") {
+      phase.value = "failed";
+      message.value = "A conexão com o PC do amigo falhou. Se vocês estão em redes diferentes, pode ser preciso um servidor TURN.";
+    } else if (conn.connectionState === "disconnected") {
+      message.value = "Conexão instável… tentando recuperar.";
+    }
+  };
+
+  await conn.setRemoteDescription({ type: "offer", sdp: offer.sdp });
+  const answer = await conn.createAnswer();
+  await conn.setLocalDescription({ type: "answer", sdp: preferStereoOpus(answer.sdp ?? "") });
+  await waitForIce(conn);
+  if (closed) return;
+  await invoke("stream_viewer_answer", { sid: props.incoming.sid, sdp: conn.localDescription?.sdp ?? "" });
+}
+
+function setFullscreen(on: boolean): void {
+  void getCurrentWindow()
+    .setFullscreen(on)
+    .catch(() => {});
+}
+
+function cleanup(): void {
+  clearInterval(statsTimer);
+  clearInterval(inputTimer);
+  clearTimeout(hideTimer);
+  window.removeEventListener("keydown", onKey);
+  // Solta todos os botões antes de fechar.
+  releaseInputs();
+  input = null;
+  pc?.close();
+  pc = null;
+  streamViewerActive.value = false;
+  setFullscreen(false);
+}
+
+/** "Sair da transmissão": fecha a conexão. Dá para voltar pelo painel enquanto o amigo transmitir. */
+async function leave(): Promise<void> {
+  if (closed) return;
+  closed = true;
+  cleanup();
+  try {
+    await invoke("stream_viewer_leave", { sid: props.incoming.sid });
+  } catch {
+    // Já fechada do outro lado.
+  }
+  emit("left");
+}
+
+/** Conexão caiu: pede uma conexão nova a quem transmite. O player novo abre sozinho. */
+async function reconnect(): Promise<void> {
+  if (closed) return;
+  closed = true;
+  cleanup();
+  try {
+    await invoke("stream_viewer_rejoin", { sid: props.incoming.sid });
+  } catch (e) {
+    message.value = errorMessage(e);
+  }
+  emit("left");
+}
+
+// Minimizar (Esc) não fecha a conexão: só esconde o player e solta as manetes.
+watch(
+  () => props.minimized,
+  (min) => {
+    if (closed) return;
+    if (min) {
+      releaseInputs();
+      streamViewerActive.value = false;
+      setFullscreen(false);
+    } else {
+      streamViewerActive.value = true;
+      setFullscreen(true);
+      poke();
+      void play();
+    }
+  },
+);
+
+onMounted(async () => {
+  streamViewerActive.value = !props.minimized;
+  window.addEventListener("keydown", onKey);
+  poke();
+  if (!props.minimized) setFullscreen(true);
+  statsTimer = setInterval(() => void updateStats(), 1000);
+  inputTimer = setInterval(sendInputs, INPUT_POLL_MS);
+  try {
+    await connect();
+  } catch (e) {
+    phase.value = "failed";
+    message.value = errorMessage(e);
+  }
+});
+
+onUnmounted(() => {
+  if (!closed) {
+    closed = true;
+    cleanup();
+  }
+});
+
+function fmt(v: number | null, unit = ""): string {
+  return v === null ? "—" : `${Math.round(v)}${unit}`;
+}
+</script>
+
+<template>
+  <div
+    v-show="!minimized"
+    class="player"
+    :class="{ 'player--idle': !controlsVisible }"
+    @mousemove="poke"
+    @click="poke"
+  >
+    <video ref="video" class="player__video" autoplay playsinline></video>
+
+    <div v-if="phase !== 'playing' || message" class="player__status" role="status">
+      <p v-if="phase === 'connecting'">Conectando à transmissão de {{ incoming.peer }}…</p>
+      <p v-if="message">{{ message }}</p>
+      <div v-if="phase === 'failed'" class="player__actions">
+        <button class="btn" type="button" @click="reconnect">↻ Reconectar</button>
+        <button class="btn btn--ghost" type="button" @click="leave">Fechar</button>
+      </div>
+    </div>
+
+    <button v-if="needsClick" class="btn player__unmute" type="button" @click="play">🔊 Ativar som</button>
+
+    <div v-if="showMetrics" class="player__metrics" aria-label="Métricas da transmissão">
+      <span>{{ fmt(metrics?.fps ?? null) }} FPS</span>
+      <span title="Atraso estimado: rede + buffer + decodificação">{{ fmt(metrics?.latencyMs ?? null, " ms") }}</span>
+      <span>{{ routeLabel(metrics?.route ?? null) }}</span>
+      <span v-if="metrics?.width" class="player__dim">{{ metrics.width }}×{{ metrics.height }}</span>
+      <span v-if="metrics?.rttMs !== null && metrics?.rttMs !== undefined" class="player__dim">RTT {{ metrics.rttMs }} ms</span>
+      <span v-if="metrics?.lostPackets" class="player__dim">perdas {{ metrics.lostPackets }}</span>
+    </div>
+
+    <div class="player__bar">
+      <span class="player__who">{{ incoming.peer }} · 🎮 {{ pads }} {{ pads === 1 ? "manete" : "manetes" }}</span>
+      <button class="btn btn--ghost" type="button" :aria-pressed="showMetrics" @click="toggleMetrics">
+        Métricas (F2)
+      </button>
+      <button class="btn btn--ghost" type="button" title="Esconde o player sem sair. Volte pelo botão ▶" @click="emit('minimize')">
+        Minimizar (Esc)
+      </button>
+      <button class="btn btn--ghost" type="button" @click="leave">Sair da transmissão</button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.player {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: #000;
+  color: #fff;
+}
+
+.player--idle {
+  cursor: none;
+}
+
+.player__video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+
+.player__status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: var(--space-3);
+  text-align: center;
+  pointer-events: none;
+}
+
+.player__actions {
+  display: flex;
+  gap: var(--space-3);
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.player__unmute {
+  position: absolute;
+  bottom: var(--space-6, 48px);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+/* Discretas: texto pequeno, semitransparente, no canto. */
+.player__metrics {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  display: flex;
+  gap: var(--space-3);
+  padding: 2px var(--space-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: rgba(0, 0, 0, 0.45);
+  color: rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+}
+
+.player__dim {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.player__bar {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  left: var(--space-3);
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: flex-end;
+  transition: opacity 0.3s;
+}
+
+.player--idle .player__bar {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.player__who {
+  margin-right: auto;
+  font-size: var(--text-sm);
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.player__bar .btn--ghost {
+  color: #fff;
+  background: rgba(0, 0, 0, 0.5);
+}
+</style>

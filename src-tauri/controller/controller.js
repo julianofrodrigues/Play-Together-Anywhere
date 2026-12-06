@@ -26,27 +26,14 @@
   const FLAG_PHYSICAL = 0x01;
   const FLAG_DINPUT = 0x02;
   const HEARTBEAT_MS = 1000;
+  /** No máximo um pacote a cada 16 ms (~60 por segundo), mesmo em telas de 120 Hz. */
+  const MIN_SEND_INTERVAL_MS = 16;
   const STICK_DEADZONE = 0.08;
   const MAX_RETRY_MS = 8000;
+  const GAMEPADS_KEY = "pta.gamepads";
 
-  // Botões do mapeamento "standard" da Gamepad API -> bits do protocolo.
-  const STANDARD_BUTTONS = [
-    [0, BTN.A],
-    [1, BTN.B],
-    [2, BTN.X],
-    [3, BTN.Y],
-    [4, BTN.LB],
-    [5, BTN.RB],
-    [8, BTN.SELECT],
-    [9, BTN.START],
-    [10, BTN.LS],
-    [11, BTN.RS],
-    [12, BTN.DPAD_UP],
-    [13, BTN.DPAD_DOWN],
-    [14, BTN.DPAD_LEFT],
-    [15, BTN.DPAD_RIGHT],
-    [16, BTN.HOME],
-  ];
+  // Leitura e normalização das manetes físicas: gamepad-map.js.
+  const Pad = window.PtaGamepad;
 
   // Mesmos ids de tema do app do PC (src/composables/useTheme.ts).
   const THEMES = ["dark-redmagic", "light-xbox360"];
@@ -131,6 +118,29 @@
 
   const neutral = () => ({ buttons: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0 });
 
+  // ---------------------------------------------------------------- estado lógico
+  //
+  // Toque e manete física produzem o mesmo estado lógico: nomes de botão da
+  // tela (as chaves de BTN), gatilhos de 0 a 1 e analógicos de -1 a 1, com Y
+  // positivo para cima. `commit` é o único lugar que converte para o pacote.
+
+  const emptyLogical = () => ({ buttons: {}, LT: 0, RT: 0, LX: 0, LY: 0, RX: 0, RY: 0 });
+  const toU8 = (v) => Math.max(0, Math.min(255, Math.round((Number.isFinite(v) ? v : 0) * 255)));
+
+  function commit(logical) {
+    let buttons = 0;
+    for (const name of Object.keys(BTN)) if (logical.buttons[name] === true) buttons |= BTN[name];
+    setState({
+      buttons,
+      lt: toU8(logical.LT),
+      rt: toU8(logical.RT),
+      lx: toI16(logical.LX),
+      ly: toI16(logical.LY),
+      rx: toI16(logical.RX),
+      ry: toI16(logical.RY),
+    });
+  }
+
   function encode() {
     const buf = new ArrayBuffer(16);
     const v = new DataView(buf);
@@ -149,7 +159,7 @@
     return buf;
   }
 
-  const toI16 = (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+  const toI16 = (v) => Math.max(-32768, Math.min(32767, Math.round((Number.isFinite(v) ? v : 0) * 32767)));
 
   // ---------------------------------------------------------------- telas
   function showOnly(id) {
@@ -419,6 +429,9 @@
   function sendIfNeeded(now) {
     if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return;
     if (!dirty && now - lastSent < HEARTBEAT_MS) return;
+    // Limite de envio: mudanças mais rápidas ficam para o próximo quadro (o
+    // estado mais recente é o que sai, nada se perde).
+    if (now - lastSent < MIN_SEND_INTERVAL_MS) return;
     if (ws.bufferedAmount > 256) return; // rede lenta: não acumula estados velhos
     ws.send(encode());
     dirty = false;
@@ -427,31 +440,31 @@
 
   // ---------------------------------------------------------------- toque
   const touch = $("touch");
-  const pointers = new Map(); // pointerId -> { kind, el, mask }
+  const pointers = new Map(); // pointerId -> { kind, el, dirs | stick }
   const sticks = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
-  let touchButtons = 0;
 
   function controlAt(x, y) {
     const el = document.elementFromPoint(x, y);
     return el ? el.closest("[data-btn],[data-trigger],[data-dpad],[data-stick]") : null;
   }
 
-  function dpadMask(el, e) {
+  /** Direções do D-Pad sob o dedo (nomes lógicos; diagonais têm duas). */
+  function dpadDirs(el, e) {
     const r = el.getBoundingClientRect();
     const dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
     const dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
-    if (Math.hypot(dx, dy) < 0.25) return 0;
+    if (Math.hypot(dx, dy) < 0.25) return [];
     // 8 setores de 45°, começando à direita e girando no sentido horário.
     const sector = (Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 8) % 8;
     return [
-      BTN.DPAD_RIGHT,
-      BTN.DPAD_RIGHT | BTN.DPAD_DOWN,
-      BTN.DPAD_DOWN,
-      BTN.DPAD_DOWN | BTN.DPAD_LEFT,
-      BTN.DPAD_LEFT,
-      BTN.DPAD_LEFT | BTN.DPAD_UP,
-      BTN.DPAD_UP,
-      BTN.DPAD_UP | BTN.DPAD_RIGHT,
+      ["DPAD_RIGHT"],
+      ["DPAD_RIGHT", "DPAD_DOWN"],
+      ["DPAD_DOWN"],
+      ["DPAD_DOWN", "DPAD_LEFT"],
+      ["DPAD_LEFT"],
+      ["DPAD_LEFT", "DPAD_UP"],
+      ["DPAD_UP"],
+      ["DPAD_UP", "DPAD_RIGHT"],
     ][sector];
   }
 
@@ -476,10 +489,10 @@
   }
 
   const dpadParts = [
-    [touch.querySelector(".dpad__up"), BTN.DPAD_UP],
-    [touch.querySelector(".dpad__down"), BTN.DPAD_DOWN],
-    [touch.querySelector(".dpad__left"), BTN.DPAD_LEFT],
-    [touch.querySelector(".dpad__right"), BTN.DPAD_RIGHT],
+    [touch.querySelector(".dpad__up"), "DPAD_UP"],
+    [touch.querySelector(".dpad__down"), "DPAD_DOWN"],
+    [touch.querySelector(".dpad__left"), "DPAD_LEFT"],
+    [touch.querySelector(".dpad__right"), "DPAD_RIGHT"],
   ];
 
   /**
@@ -493,40 +506,35 @@
 
   function applyTouch() {
     if (physicalIndex !== null) return;
-    let buttons = 0;
-    let lt = 0;
-    let rt = 0;
+    const logical = emptyLogical();
     const down = new Set();
     for (const p of pointers.values()) {
       if (p.kind !== "press" || !p.el) continue;
       const { btn, trigger } = p.el.dataset;
-      if (btn) buttons |= BTN[btn];
-      if (trigger === "lt") lt = 255;
-      if (trigger === "rt") rt = 255;
-      if (p.el.hasAttribute("data-dpad")) buttons |= p.mask;
+      if (btn && BTN[btn]) logical.buttons[btn] = true;
+      if (trigger === "lt") logical.LT = 1;
+      if (trigger === "rt") logical.RT = 1;
+      if (p.el.hasAttribute("data-dpad")) for (const d of p.dirs) logical.buttons[d] = true;
       else down.add(p.el);
     }
+    logical.LX = sticks.left.x;
+    logical.LY = sticks.left.y;
+    logical.RX = sticks.right.x;
+    logical.RY = sticks.right.y;
 
     for (const el of touch.querySelectorAll(".is-down")) {
       if (!down.has(el) && !el.parentElement.hasAttribute("data-dpad")) setDown(el, false);
     }
     for (const el of down) setDown(el, true);
-    for (const [el, bit] of dpadParts) setDown(el, (buttons & bit) !== 0);
+    for (const [el, name] of dpadParts) setDown(el, logical.buttons[name] === true);
 
+    const before = state.buttons;
+    const triggersBefore = [state.lt, state.rt];
+    commit(logical);
     // Resposta tátil a cada botão novo pressionado.
-    const pressedNow = (buttons & ~touchButtons) !== 0 || (lt && !state.lt) || (rt && !state.rt);
+    const pressedNow =
+      (state.buttons & ~before) !== 0 || (state.lt && !triggersBefore[0]) || (state.rt && !triggersBefore[1]);
     if (pressedNow) vibrate(12);
-    touchButtons = buttons;
-
-    setState({
-      buttons,
-      lt,
-      rt,
-      lx: toI16(sticks.left.x),
-      ly: toI16(sticks.left.y),
-      rx: toI16(sticks.right.x),
-      ry: toI16(sticks.right.y),
-    });
   }
 
   function assign(p, el, e) {
@@ -537,7 +545,7 @@
       updateStick(p, e);
     } else {
       p.kind = "press";
-      p.mask = el && el.hasAttribute("data-dpad") ? dpadMask(el, e) : 0;
+      p.dirs = el && el.hasAttribute("data-dpad") ? dpadDirs(el, e) : [];
     }
   }
 
@@ -567,7 +575,7 @@
         // Arrastar o dedo para outro botão troca o botão pressionado (bom para jogos de luta).
         assign(p, el, e);
       } else if (el && el === p.el && el.hasAttribute("data-dpad")) {
-        p.mask = dpadMask(el, e);
+        p.dirs = dpadDirs(el, e);
       }
       // Dedo fora de qualquer controle (vão entre botões, canto arredondado,
       // borda): o botão continua pressionado até o dedo sair da tela ou entrar
@@ -591,7 +599,6 @@
   function releaseAllTouch() {
     for (const p of pointers.values()) if (p.kind === "stick") resetStick(p);
     pointers.clear();
-    touchButtons = 0;
     for (const el of touch.querySelectorAll(".is-down")) setDown(el, false);
   }
 
@@ -605,18 +612,160 @@
     ? "Tem uma manete? Conecte por Bluetooth ou USB e aperte um botão nela."
     : "Este navegador não libera manetes físicas nesta página. Use os botões da tela.";
 
-  function findGamepad() {
+  /** Todas as manetes conectadas (algumas aparecem como dois dispositivos). */
+  function connectedPads() {
     let pads;
     try {
       pads = navigator.getGamepads();
     } catch {
-      return null; // bloqueado por política do navegador
+      return []; // bloqueado por política do navegador
     }
-    if (!pads) return null;
-    if (physicalIndex !== null && pads[physicalIndex] && pads[physicalIndex].connected) return pads[physicalIndex];
-    for (const gp of pads) if (gp && gp.connected) return gp;
-    return null;
+    if (!pads) return [];
+    return Array.from(pads).filter((gp) => gp && gp.connected).slice(0, 4);
   }
+
+  function findGamepad() {
+    const pads = connectedPads();
+    return pads.find((gp) => gp.index === physicalIndex) || pads[0] || null;
+  }
+
+  // ---------------------------------------------------------------- diagnóstico ao vivo
+  //
+  // Mostra os índices crus que o navegador entrega (b0..bN, a0..aN), de todas
+  // as manetes conectadas. Serve para descobrir o que um controle como o
+  // AceGamer envia de verdade: se um botão não aparece aqui, ele não chega ao
+  // navegador (o sistema ou o próprio navegador o consumiu).
+
+  const DIAG_INTERVAL_MS = 100;
+  const diagBaselines = new Map(); // gamepad.index -> createBaseline()
+  let lastDiagAt = 0;
+  const lastDiagText = new Map();
+
+  const sign = (v) => (v >= 0 ? "+" : "") + v.toFixed(2);
+
+  function formatActivity(act) {
+    const buttons = act.buttons.map((b) => (b.pressed || b.value >= 0.99 ? `b${b.i}` : b.touched ? `b${b.i}(toque)` : `b${b.i}=${b.value.toFixed(2)}`));
+    const axes = act.axes.map((a) => `a${a.j}=${sign(a.value)}`);
+    const parts = [];
+    parts.push(buttons.length ? `Botões: ${buttons.join(" ")}` : "Botões: nenhum");
+    parts.push(axes.length ? `Eixos: ${axes.join(" ")}` : "Eixos: nenhum");
+    if (act.noisy.length) parts.push(`Sensores ignorados: ${act.noisy.map((j) => `a${j}`).join(" ")}`);
+    return parts.join(" · ");
+  }
+
+  function setDiag(id, text) {
+    if (lastDiagText.get(id) === text) return;
+    lastDiagText.set(id, text);
+    $(id).textContent = text;
+  }
+
+  function updateDiagnostics(now) {
+    if (now - lastDiagAt < DIAG_INTERVAL_MS) return;
+    lastDiagAt = now;
+    const pads = connectedPads();
+    for (const key of [...diagBaselines.keys()]) if (!pads.some((p) => p.index === key)) diagBaselines.delete(key);
+    const lines = [];
+    let main = "";
+    for (const gp of pads) {
+      const snap = Pad.snapshot(gp);
+      let base = diagBaselines.get(gp.index);
+      if (!base) diagBaselines.set(gp.index, (base = Pad.createBaseline()));
+      const text = base.ready() ? formatActivity(Pad.describeActivity(base.result(), snap)) : "medindo repouso… não toque na manete";
+      const header = `${snap.buttons.length} botões, ${snap.axes.length} eixos`;
+      if (gp.index === physicalIndex) main = `${header} · ${text}`;
+      else lines.push(`Outra manete [${gp.index}] ${Pad.sanitizeId(gp.id)}: ${text}`);
+    }
+    setDiag("gp-diag", main);
+    setDiag("cal-diag", main);
+    setDiag("gp-other", lines.join("\n"));
+  }
+
+  /** Alimenta as medições de repouso do diagnóstico (uma leitura por quadro). */
+  function feedDiagnostics() {
+    for (const gp of connectedPads()) {
+      const base = diagBaselines.get(gp.index);
+      if (base && !base.ready()) base.feed(Pad.snapshot(gp));
+    }
+  }
+
+  // Escolhas por manete (gamepad.id): perfil embutido ou calibração própria.
+  const savedPads = Pad.parseSaved(local.get(GAMEPADS_KEY));
+  let padKey = null; // gamepad.id saneado
+  let padChoice = null; // { profile, source }
+  let padReader = null;
+  let lastLive = "";
+
+  function savePads() {
+    local.set(GAMEPADS_KEY, Pad.serializeSaved(savedPads));
+  }
+
+  // Nome de cada botão lógico como aparece na tela, no layout atual.
+  const LABEL = {
+    A: ["A", "✕"], B: ["B", "○"], X: ["X", "□"], Y: ["Y", "△"],
+    LB: ["LB", "L1"], RB: ["RB", "R1"], LT: ["LT", "L2"], RT: ["RT", "R2"],
+    SELECT: ["Select"], START: ["Start"], HOME: ["Home"], LS: ["L3"], RS: ["R3"],
+    DPAD_UP: ["D-Pad ↑"], DPAD_DOWN: ["D-Pad ↓"], DPAD_LEFT: ["D-Pad ←"], DPAD_RIGHT: ["D-Pad →"],
+    LX: ["analógico esquerdo (lados)"], LY: ["analógico esquerdo (cima/baixo)"],
+    RX: ["analógico direito (lados)"], RY: ["analógico direito (cima/baixo)"],
+  };
+  const labelOf = (name) => {
+    const l = LABEL[name] || [name];
+    return mode === "dinput" && l[1] ? l[1] : l[0];
+  };
+
+  function usePadProfile(gp) {
+    padKey = Pad.sanitizeId(gp.id);
+    padChoice = Pad.chooseProfile(gp, savedPads);
+    padReader = Pad.createReader(padChoice.profile);
+    renderPadPanel(gp);
+  }
+
+  function renderPadPanel(gp) {
+    // Tudo com textContent: o nome vem do aparelho e não é confiável.
+    const mapping = gp.mapping === "standard" ? "padrão" : "não padrão";
+    $("physical-name").textContent = `${padKey} (mapeamento ${mapping})`;
+    const select = $("gp-profile");
+    select.replaceChildren();
+    const auto = Pad.chooseProfile(gp, null).profile;
+    const add = (value, text) => {
+      const o = document.createElement("option");
+      o.value = value;
+      o.textContent = text;
+      select.append(o);
+    };
+    add("auto", `Automático: ${auto.name}`);
+    for (const p of Pad.BUILTIN) add(p.id, p.name);
+    const entry = savedPads.get(padKey);
+    if (entry && entry.custom) add("custom", "Calibração salva");
+    select.value = entry ? entry.selected : "auto";
+    $("gp-profile-note").textContent = padChoice.profile.note || "Mapeamento calibrado neste celular.";
+    $("gp-reset").hidden = !entry;
+  }
+
+  $("gp-profile").addEventListener("change", (e) => {
+    const value = e.target.value;
+    const entry = savedPads.get(padKey);
+    if (value === "auto") {
+      // Mantém a calibração guardada (dá para voltar a ela pela lista).
+      if (entry && entry.custom) savedPads.set(padKey, { selected: "auto", custom: entry.custom });
+      else savedPads.delete(padKey);
+    } else if (value === "custom" && entry && entry.custom) {
+      savedPads.set(padKey, { selected: "custom", custom: entry.custom });
+    } else if (Pad.BUILTIN_BY_ID[value]) {
+      savedPads.delete(padKey); // reinsere no fim (mais recente)
+      savedPads.set(padKey, entry && entry.custom ? { selected: value, custom: entry.custom } : { selected: value });
+    }
+    savePads();
+    const gp = findGamepad();
+    if (gp) usePadProfile(gp);
+  });
+
+  $("gp-reset").addEventListener("click", () => {
+    savedPads.delete(padKey);
+    savePads();
+    const gp = findGamepad();
+    if (gp) usePadProfile(gp);
+  });
 
   function enterPhysical(gp) {
     physicalIndex = gp.index;
@@ -624,15 +773,16 @@
     touch.hidden = true;
     $("gamepad-hint").hidden = true;
     $("physical").hidden = false;
-    const note = gp.mapping === "standard" ? "" : " (mapeamento não padrão: alguns botões podem ficar trocados)";
-    $("physical-name").textContent = gp.id + note;
     $("mode").textContent = "Manete física";
+    usePadProfile(gp);
     dirty = true;
     vibrate([30, 60, 30]);
   }
 
   function exitPhysical() {
+    stopCalibration();
     physicalIndex = null;
+    padReader = null;
     touch.hidden = false;
     $("gamepad-hint").hidden = false;
     $("physical").hidden = true;
@@ -643,21 +793,21 @@
   }
 
   function readGamepad(gp) {
-    const b = gp.buttons;
-    const pressed = (i) => Boolean(b[i] && (b[i].pressed || b[i].value > 0.5));
-    let buttons = 0;
-    for (const [i, bit] of STANDARD_BUTTONS) if (pressed(i)) buttons |= bit;
-    const trig = (i) => Math.round(Math.max(0, Math.min(1, b[i] ? b[i].value : 0)) * 255);
-    const ax = (i) => gp.axes[i] || 0;
-    setState({
-      buttons,
-      lt: trig(6),
-      rt: trig(7),
-      lx: toI16(ax(0)),
-      ly: toI16(-ax(1)),
-      rx: toI16(ax(2)),
-      ry: toI16(-ax(3)),
-    });
+    if (calibration) {
+      // Calibrando: nada vai para o jogo.
+      commit(emptyLogical());
+      calibrationTick(gp);
+      return;
+    }
+    if (!padReader || Pad.sanitizeId(gp.id) !== padKey) usePadProfile(gp);
+    const logical = padReader.read(gp);
+    commit(logical);
+    // Mostra o que está apertado: ajuda a conferir o mapeamento.
+    const live = Object.keys(logical.buttons).filter((k) => logical.buttons[k]).map(labelOf);
+    if (logical.LT > 0) live.push(labelOf("LT"));
+    if (logical.RT > 0) live.push(labelOf("RT"));
+    const text = live.length ? `Apertado agora: ${live.join(", ")}` : "Aperte um botão para conferir.";
+    if (text !== lastLive) $("gp-live").textContent = lastLive = text;
   }
 
   function pollGamepad() {
@@ -665,8 +815,137 @@
     const gp = findGamepad();
     if (gp && physicalIndex === null) enterPhysical(gp);
     else if (!gp && physicalIndex !== null) exitPhysical();
-    if (gp) readGamepad(gp);
+    if (!gp) return;
+    readGamepad(gp);
+    feedDiagnostics();
+    updateDiagnostics(performance.now());
   }
+
+  // ---------------------------------------------------------------- calibração
+  //
+  // O usuário aperta, na manete, o botão que deve fazer o papel de cada botão
+  // da tela. O resultado vira um perfil salvo para este gamepad.id.
+
+  const FACE_HINT = { A: "o de baixo", B: "o da direita", X: "o da esquerda", Y: "o de cima" };
+  // Gatilhos traseiros: o nome muda com a marca (LT/RT, L2/R2, ZL/ZR).
+  const TRIGGER_STEPS = [
+    { kind: "button", target: "LT", trigger: true, side: "ESQUERDO", alias: "ZL" },
+    { kind: "button", target: "RT", trigger: true, side: "DIREITO", alias: "ZR" },
+  ];
+  const CAL_STEPS = [
+    ..."A B X Y LB RB".split(" ").map((t) => ({ kind: "button", target: t })),
+    ...TRIGGER_STEPS,
+    ..."SELECT START HOME LS RS DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT".split(" ").map((t) => ({ kind: "button", target: t })),
+    { kind: "stick", target: "LX", text: "Empurre o analógico ESQUERDO para a DIREITA e solte." },
+    { kind: "stick", target: "LY", text: "Empurre o analógico ESQUERDO para CIMA e solte." },
+    { kind: "stick", target: "RX", text: "Empurre o analógico DIREITO para a DIREITA e solte." },
+    { kind: "stick", target: "RY", text: "Empurre o analógico DIREITO para CIMA e solte." },
+  ];
+
+  let calibration = null;
+
+  function startCalibration(steps) {
+    const gp = findGamepad();
+    if (!gp || !padChoice) return;
+    calibration = {
+      steps,
+      // Primeiro mede o repouso (e acha sensores e botões presos); depois captura.
+      baseline: Pad.createBaseline(),
+      capture: null,
+      // Passos pulados mantêm o que o perfil em uso já fazia.
+      baseProfile: padChoice.profile,
+      step: 0,
+      used: [],
+      result: { buttons: {}, triggers: {}, sticks: {} },
+    };
+    $("calibration").hidden = false;
+    renderCalibration(MEASURING);
+  }
+
+  const MEASURING = "Medindo o repouso… não toque na manete.";
+
+  function stopCalibration() {
+    calibration = null;
+    $("calibration").hidden = true;
+  }
+
+  function stepText(s) {
+    if (s.text) return s.text;
+    if (s.trigger) {
+      return `Aperte e solte o gatilho traseiro ${s.side} da manete (${labelOf(s.target)} / ${s.alias}).`;
+    }
+    const where = FACE_HINT[s.target] ? ` (${FACE_HINT[s.target]} no losango)` : "";
+    return `Aperte na manete o botão que deve ser ${labelOf(s.target)}${where}.`;
+  }
+
+  function renderCalibration(message) {
+    const { steps, step } = calibration;
+    $("cal-step").textContent = stepText(steps[step]);
+    $("cal-progress").textContent = `Passo ${step + 1} de ${steps.length}. Botão que não existe na manete: toque em Pular.`;
+    $("cal-msg").textContent = message;
+  }
+
+  function nextCalibrationStep(message) {
+    calibration.step += 1;
+    if (calibration.step < calibration.steps.length) return renderCalibration(message);
+    finishCalibration();
+  }
+
+  function finishCalibration() {
+    const { baseProfile, result } = calibration;
+    const nothing = !Object.keys(result.buttons).length && !Object.keys(result.triggers).length && !Object.keys(result.sticks).length;
+    stopCalibration();
+    if (nothing) return; // tudo pulado: nada a salvar
+    const profile = Pad.mergeProfile(baseProfile, result);
+    if (!profile) return;
+    savedPads.delete(padKey);
+    savedPads.set(padKey, { selected: "custom", custom: profile });
+    savePads();
+    const gp = findGamepad();
+    if (gp) usePadProfile(gp);
+    vibrate([40, 60, 40]);
+  }
+
+  function calibrationTick(gp) {
+    const cal = calibration;
+    const snap = Pad.snapshot(gp);
+    if (!cal.capture) {
+      if (!cal.baseline.feed(snap)) return;
+      cal.capture = Pad.createCapture(cal.baseline.result());
+      $("cal-msg").textContent = "";
+      return;
+    }
+    const s = cal.steps[cal.step];
+    const { state, binding: found, rejected } = cal.capture.feed(snap, s.kind);
+    // Só aceita depois de soltar: é aí que se sabe o repouso de um gatilho em eixo.
+    if (rejected) {
+      $("cal-msg").textContent = "Movimento pequeno demais. Aperte até o fim e solte.";
+      return;
+    }
+    if (!found) {
+      if (state === "holding" && $("cal-msg").textContent !== "Agora solte.") $("cal-msg").textContent = "Agora solte.";
+      return;
+    }
+    const usedBy = cal.used.find((u) => Pad.sameBinding(u.binding, found));
+    if (usedBy) {
+      return renderCalibration(`Esse já está em ${labelOf(usedBy.target)}. Aperte outro ou toque em Pular.`);
+    }
+    if (s.kind === "stick") {
+      // Direita e para cima são positivos no estado lógico.
+      cal.result.sticks[s.target] = { a: found.a, inv: found.dir === -1 };
+      cal.used.push({ target: s.target, binding: { a: found.a, dir: 1, rest: 0 } }, { target: s.target, binding: { a: found.a, dir: -1, rest: 0 } });
+    } else {
+      (s.trigger ? cal.result.triggers : cal.result.buttons)[s.target] = [found];
+      cal.used.push({ target: s.target, binding: found });
+    }
+    vibrate(25);
+    nextCalibrationStep("");
+  }
+
+  $("gp-calibrate").addEventListener("click", () => startCalibration(CAL_STEPS));
+  $("gp-calibrate-triggers").addEventListener("click", () => startCalibration(TRIGGER_STEPS));
+  $("cal-skip").addEventListener("click", () => calibration && nextCalibrationStep(""));
+  $("cal-cancel").addEventListener("click", stopCalibration);
 
   window.addEventListener("gamepadconnected", pollGamepad);
   window.addEventListener("gamepaddisconnected", pollGamepad);

@@ -6,18 +6,85 @@
 cd src-tauri
 cargo test          # testes do backend
 cd ..
+npm run test:friend       # pacote de entrada do cliente de amigo (Node 22.18+)
+npm run test:stream       # métricas e canal de manetes do player de transmissão (Node 22.18+)
 npx vue-tsc --noEmit   # verificação de tipos do frontend (também: npm run typecheck)
 npm run test:controller   # página do celular num navegador real (Node 22+ e Chrome/Edge/Chromium)
 ```
 
 Se o navegador não estiver num caminho padrão, defina `CHROME_PATH` com o caminho do executável.
 
-## Último resultado verificado (v0.2.1, com as correções de flicker)
+Teste de ponta a ponta da transmissão (precisa de uma sessão do Windows com monitor):
+
+```bash
+cd src-tauri
+cargo test stream::tests::end_to_end -- --ignored --nocapture
+```
+
+## Último resultado verificado (v0.4.1)
 
 | Verificação | Resultado |
 | --- | --- |
-| `cargo test` | 43 testes, 43 passaram (os 22 da v0.2.0 continuam passando) |
-| `npm run test:controller` | 25 testes, 25 passaram (Chrome headless no Windows) |
+| `cargo test --lib` | 110 testes: 109 passaram, 1 ignorado (ponta a ponta). Os 84 da v0.3.0 continuam passando; 26 novos em `stream/` |
+| `cargo build` dos testes | 1 warning (método sem uso), já removido |
+| `cargo test stream::tests::end_to_end -- --ignored` | Rodado pelo mantenedor: vídeo (45 KB) e áudio (115 a 127 pacotes) chegaram aos **dois** receptores; falhou na verificação do aviso "Ao vivo", que saía depois do primeiro quadro. Corrigido (`media.rs` e o teste); a rodada depois da correção ainda não foi registrada |
+| `npm run test:friend` + `npm run test:stream` | 10 testes, 10 passaram |
+| `vue-tsc --noEmit` | Sem erros |
+
+Rodado em Windows. Os testes da transmissão usam o `MockBackend`, canais em memória e, nos testes de codificação e de ponta a ponta, o Media Foundation, a captura e o WASAPI reais desta máquina.
+
+Não coberto na v0.4.1: dois PCs reais (LAN e Internet) com jogos de verdade, a captura de janela num jogo real (o teste de ponta a ponta usa a tela inteira) e o frontend Vue numa janela Tauri real (só tipos). `npm run build` (`vue-tsc` e `vite build`) passou sem erros. `npm run test:controller` não foi rodado de novo (a página do celular não mudou).
+
+### Testes novos da transmissão (26)
+
+| Arquivo | Qtd. | O que garante |
+| --- | --- | --- |
+| `stream/convert.rs` | 4 | Tamanho par e redução 2x; preto, branco e vermelho em BT.709 faixa limitada (com pitch maior que a largura); média de blocos 2x2; buffer curto recusado sem pânico |
+| `stream/pacer.rs` | 4 | Áudio em quadros de 10 ms; silêncio quando nada toca; excesso acima de 100 ms descartado; pausa longa pula em vez de mandar tudo de uma vez |
+| `stream/opus.rs` | 2 | Um tom de 440 Hz codifica e decodifica em quadros de 480 amostras sem virar silêncio; tamanho de quadro errado é erro |
+| `stream/encoder_win.rs` | 2 | SPS encontrado no fluxo Annex B; **30 quadros reais codificados pelo Media Foundation** (GPU ou software), o primeiro é quadro-chave com SPS |
+| `stream/media.rs` | 2 | Um amigo pela Internet baixa a qualidade de todos; JSON da fonte (`monitor` / `window`) igual ao do frontend, e tipo desconhecido recusado |
+| `stream/sender.rs` | 4 | Cada manete local ocupa um slot e sai ao fechar; dois amigos com slots separados, um sai e o outro continua; mensagens com tamanho ou manete inválidos não ocupam slot; amigo que já era jogador usa o mesmo slot |
+| `stream/wgc_win.rs` | 1 | A lista de janelas nunca inclui o próprio app; ids que não são janela são recusados |
+| `stream/tests.rs` | 7 | Oferta de par autorizado, assistir, a oferta vale uma vez, sair, voltar com oferta marcada para abrir sozinha; oferta inválida, grande demais ou de sessão desconhecida recusada; segundo transmissor recebe "ocupado" até você sair da primeira; `streamStop` fecha o player e o fim da sessão limpa tudo; esconder o aviso só depois de sair; começar sem amigos ou com amigo desconectado falha, e `streamJoin` para transmissão inexistente recebe `streamStop`; **ponta a ponta com dois receptores** (ignorado no `cargo test` comum) |
+| `tests/stream-metrics.test.mjs` | 5 | Endereços locais e mDNS; modo LAN / Internet / TURN; FPS, RTT e latência por intervalo; Opus estéreo só na linha do Opus; mensagem de 17 bytes |
+
+## Resultado da v0.3.0 (referência)
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test --lib` | 84 testes, 84 passaram (os 45 da v0.2.1 continuam passando; 39 novos) |
+| `npm run test:friend` (`tests/friend-packet.test.mjs`) | 5 testes, 5 passaram (Node 26) |
+| `vue-tsc --noEmit` | Sem erros |
+| `npm run build` (`vue-tsc` e `vite build`) | Sem erros |
+| `cargo test --lib` e `cargo check` | Sem warnings |
+
+Rodado em Windows. Os testes de convite usam o `MockBackend` (sem ViGEmBus), canais em memória, o servidor local real, UDP real em `127.0.0.1` e dois pares WebRTC reais no mesmo PC. As verificações da v0.2.1 abaixo (página do celular) não foram afetadas e **não foram rodadas de novo** na v0.3.0.
+
+Não coberto na v0.3.0: conexão WebRTC por STUN real entre redes diferentes (os testes usam só candidatos locais, sem STUN), TURN, e o frontend Vue numa janela Tauri real (só tipos e compilação).
+
+### Testes novos da v0.3.0 (39)
+
+| Arquivo | Qtd. | O que garante |
+| --- | --- | --- |
+| `auth.rs` | 5 | Assinaturas amarradas ao nonce, à prova do convite e ao Nick#ID; formatos inválidos recusados (inclusive chave em maiúsculas); JSON das mensagens |
+| `identity.rs` | +2 | Assinar e verificar (chave e mensagem certas), assinar sem identidade falha |
+| `trust.rs` | 4 | Confiança vale só para a mesma chave e nome; persiste e remove; um registro por chave; arquivo corrompido vira `.corrupt`; salas conhecidas |
+| `invite.rs` | 3 | Link e resposta ida e volta; expiração; lixo, versão errada, token e host inválidos |
+| `rtc.rs` | 4 | Padrões e limpeza de `network.json`; arquivo ausente ou quebrado; oferta, resposta e mensagens nos dois sentidos por um canal de dados WebRTC real; SDP inválido recusado |
+| `discovery.rs` | 2 | UDP real: acha só o convite certo, ignora chave diferente e datagramas lixo |
+| `peers.rs` | 14 | Fluxo completo aceitar com entrada no controle virtual e slot liberado ao sair; convite de uso único; recusa sem gastar o convite; amigo confiável entra sem cartão e estranho não; assinatura forjada; mensagem copiada (repetição); token errado; JSON inválido ou grande; host falso; pedido duplicado e desistência; sala cheia; descoberta só para convite ativo ou confiável; limite de convites; convite sem Internet |
+| `friend.rs` | 5 | **LAN Direta ponta a ponta** (descoberta UDP, WebSocket `/peer`, cartão, entrada, reconexão de confiável); recusa mostra o motivo; **Internet P2P ponta a ponta** (sem resposta na descoberta, código de resposta, WebRTC real, entrada pelo canal de dados); erro claro sem LAN e sem oferta; links inválidos e falta de identidade |
+
+O teste de Internet P2P usa dois pares no mesmo PC sem servidores STUN. Ele prova a troca de ofertas e respostas, o diálogo assinado e o repasse da entrada pelo WebRTC. Ele não prova que a conexão atravessa NATs reais.
+
+## Resultado da v0.2.1 (referência)
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test` | 45 testes, 45 passaram (os 22 da v0.2.0 continuam passando) |
+| `npm run test:controller`: unidade (`gamepad-map.test.mjs`) | 51 testes, 51 passaram |
+| `npm run test:controller`: navegador (`controller-ui.test.mjs`) | 39 testes, 39 passaram (Chrome headless no Windows) |
 | `cargo build` | Sem warnings |
 | `vue-tsc --noEmit` | Sem erros |
 | `vite build` | Sem erros |
@@ -25,7 +92,7 @@ Se o navegador não estiver num caminho padrão, defina `CHROME_PATH` com o cami
 
 Rodado em Windows. Os testes do Hub e do servidor usam o `MockBackend`, então não precisam do ViGEmBus.
 
-## Testes do backend (43)
+## Testes do backend (45)
 
 ### `identity.rs` (5)
 
@@ -81,7 +148,14 @@ Rodado em Windows. Os testes do Hub e do servidor usam o `MockBackend`, então n
 | `move_keeps_each_device_mode` | Trocar slots mantém o modo de cada celular |
 | `leaving_unplugs_the_virtual_pad` | Sair remove o controle virtual |
 
-### `server.rs` (9)
+### `server.rs` (11)
+
+| Teste | O que garante |
+| --- | --- |
+| `packet_limiter_caps_and_never_loses_the_last_state` | **Segurança:** 120 pacotes por janela; acima disso só o mais recente fica guardado, é aplicado quando a janela vira, e um pacote novo o torna obsoleto |
+| `websocket_flood_is_capped_and_keeps_final_state` | **Segurança:** 600 pacotes seguidos por WebSocket real: no máximo 120 chegam ao controle no primeiro segundo, e o último (botão solto) é aplicado depois. Nenhum botão fica preso |
+
+Os 9 anteriores:
 
 | Teste | O que garante |
 | --- | --- |
@@ -95,9 +169,60 @@ Rodado em Windows. Os testes do Hub e do servidor usam o `MockBackend`, então n
 | `controller_page_has_no_external_resources` | **Segurança:** HTML, JS e CSS do celular não referenciam nada fora do PC |
 | `controller_js_constants_match_protocol` | Bits de botão, flags e versão do `controller.js` iguais aos do Rust |
 
-## Testes da página do celular (25)
+## Normalização de manetes (51, no Node)
 
-Arquivo: `tests/controller-ui.test.mjs`, com o apoio de `tests/support/browser.mjs`.
+Arquivo: `tests/gamepad-map.test.mjs`. Carrega `src-tauri/controller/gamepad-map.js` num contexto isolado (`node:vm`), sem navegador.
+
+Captura ampla, Select/Start e diagnóstico (10 testes novos; 1 teste anterior teve o limiar ajustado de 0,35 para 0,15):
+
+| Grupo | O que garante |
+| --- | --- |
+| Gatilhos | Botão com `pressed`, com `touched` ou com valor > 0,15 é capturado (0,1 não). Toque leve num analógico (0,3) é recusado com aviso, sem virar vínculo. Gatilho em eixo que não chega ao fim (0,9) e solta em -1 a partir do 0 do Chrome. Gatilho em eixo de índice alto (a20) |
+| Select, Start e captura ampla | Select/Start nos índices 13, 17 e 24. **Reprodução do travamento:** com 6 eixos de giroscópio variando o tempo todo, a medição os detecta e o Start (b9) é capturado. Sensor que não apareceu na medição passa a ser ignorado em cerca de 2 s e o Select é capturado. Botão preso em repouso não bloqueia os outros e volta a valer depois de solto |
+| Diagnóstico | `describeActivity` lista botões (`pressed`, `touched`, valor > 0,15) e eixos fora do repouso (incluindo chapéu apontando), sem sensores. `createBaseline` calcula média, sensores e botões presos. **Segurança:** a leitura para em 32 botões e 32 eixos, mesmo com 200 expostos |
+
+Gatilhos traseiros (L2/R2 / ZL/ZR) e calibração (20 testes):
+
+| Grupo | O que garante |
+| --- | --- |
+| Gatilhos L2/R2 em `buttons[]` e `axes[]` (9) | Gatilho em botão só com `pressed`, ou com valor acima de 0,35 (0,3 não conta). Gatilho em eixo com repouso -1, +1 e 0. Eixo que o Chrome reporta 0 até o 1º movimento: o repouso real (-1) vem da soltura. Eixo que "acorda" de 0 para -1 sozinho vira repouso, não aperto fantasma. Segurar não captura (só ao soltar). Gatilho em botão e eixo ao mesmo tempo: o botão tem preferência. Oscilação de analógico dentro da zona morta não conta |
+| Outros controles na captura (3) | Botão, direção de chapéu (sem diagonal) e analógico; passo de analógico ignora eixo de gatilho; começar com botão apertado não captura |
+| Junção com o perfil automático (6) | Calibrar só L2/R2 mantém o resto. Gatilho no eixo do analógico direito tira esse analógico (sem fantasma). Botão calibrado sai do controle que o usava. Pares legítimos ficam (D-Pad no mesmo eixo, outras direções do chapéu). Gatilho num eixo de D-Pad tira o D-Pad desse eixo. **Segurança:** calibração adulterada não passa |
+| Leitura dos gatilhos calibrados (2) | Eixo com repouso +1: 0 solto, 0,5 no meio, 1 no fundo. Botão com `pressed: true` e valor baixo conta como apertado |
+
+Os 21 restantes (perfis, escolha do perfil, eixos sem fantasma e segurança) seguem como antes:
+
+| Grupo | O que garante |
+| --- | --- |
+| Perfil padrão (4) | Cada índice W3C vira o botão da tela na mesma posição; gatilhos analógicos 6/7; Y dos analógicos invertido (cima = positivo) e zona morta; nomes lógicos iguais aos do protocolo |
+| Escolha do perfil (2) | Padrão, Ace Pocket pelo nome, genéricos pelo número de botões; escolha salva vence a detecção; "auto" volta para a detecção |
+| Perfis não padrão (4) | Layout Switch troca A↔B e X↔Y e mantém o resto; HID genérico (ordem Linux/Android, D-Pad em eixos); DirectInput (□✕○△ e chapéu no eixo 9); as 8 direções do chapéu e o repouso |
+| Sem disparo fantasma (3) | Gatilho em eixo que o navegador reporta 0 antes de mexer não dispara; eixo de gatilho usado como D-Pad nunca fica apertado; histerese entre 0,5 e 0,3 |
+| **Segurança** (7) | NaN, Infinity, texto e listas nulas viram zero sem exceção; perfil com índices inválidos, campos estranhos e `__proto__` é limpo; até 3 vínculos; `localStorage` com JSON inválido, gigante, `__proto__`, `toString` e tipos errados não passa; no máximo 8 manetes; `gamepad.id` sem caracteres de controle e com até 128 caracteres; perfis embutidos congelados |
+| Calibração (1) | O perfil calibrado reproduz o que foi apertado. Os testes do detector antigo (`detectInput` e `isAtRest`) foram substituídos pelos de `createCapture`, acima |
+
+## Testes da página do celular no navegador (39)
+
+Arquivo: `tests/controller-ui.test.mjs`, com o apoio de `tests/support/browser.mjs`. Os 25 primeiros estão descritos abaixo. Os 14 da manete física:
+
+| Grupo | Teste | O que garante |
+| --- | --- | --- |
+| Gatilhos | `calibrar só L2/R2 em eixos (repouso -1 começando em 0, e repouso +1) …` | **Calibrar só L2/R2 (ZL/ZR)** com L2 num eixo que o Chrome reporta 0 até mexer (repouso real -1) e R2 num eixo invertido (repouso +1). A tela pede "Agora solte." enquanto o gatilho está apertado. Salva `{ a: 4, dir: 1, rest: -1 }` e `{ a: 5, dir: -1, rest: -1 }`. Em repouso, L2 e R2 ficam em 0 (sem fantasma); meio curso dá ~128; o ✕ continua no perfil automático |
+| Gatilhos | `calibrar L2/R2 que chegam em buttons[] só com pressed …` | Gatilhos nos botões 18 e 19 com `pressed: true` e `value: 0` são capturados e depois leem 255 |
+| Diagnóstico | `diagnóstico ao vivo mostra os índices crus …` | Com 20 botões e 8 eixos, sendo a7 um sensor: "20 botões, 8 eixos"; "Sensores ignorados: a7"; ao apertar, "Botões: b17 b18(toque)" e "Eixos: a6=+1.00"; o sensor não aparece como eixo ativo |
+| Diagnóstico | `diagnóstico mostra uma segunda manete …` | Duas manetes: o botão b2 da segunda aparece em "Outra manete [1] …". **Segurança:** o nome com `<b>` aparece como texto |
+| Calibração | `REPRODUÇÃO: com giroscópio …` | Com 6 eixos de sensor mudando a cada 10 ms, "Calibrar só L2/R2" captura L2 no botão 21 e R2 no eixo 6 (0 do Chrome soltando em -1) |
+| Manete | `DirectInput não padrão: …` | Manete com `mapping: ""`, 13 botões e chapéu no eixo 9: botão 1 = A, chapéu para cima = D-Pad ↑; o painel mostra o perfil e "Apertado agora" |
+| Manete | `Ace Pocket (layout Switch): …` | O nome "AceGamer Pocket Controller" escolhe o layout Switch; o índice 1 (botão de baixo) chega como A |
+| Manete | `trocar o perfil na lista …` | A troca vale na hora e é salva para aquele `gamepad.id` |
+| Calibração | `calibração: aperta na manete …` | 4 passos capturados (botões 7, 6, 5, 4 → ✕ ○ □ △); nada é enviado ao jogo durante a calibração; botão repetido é recusado; o resto é pulado; o perfil é salvo e continua valendo depois de recarregar a página |
+| Calibração | `cancelar a calibração não salva nada` | Nada no `localStorage`; segue no perfil padrão |
+| **Segurança** | `analógico parado com ruído …` | Ruído a cada 2 ms dentro da zona morta: no máximo o sinal de vida (≤ 2 pacotes/s). Movimento real a cada 2 ms: no máximo ~60 pacotes/s |
+| **Segurança** | `nome malicioso da manete …` | `gamepad.id` com `<img onerror>` e `<script>` aparece como texto; nenhum elemento é criado; nenhum script roda |
+| **Segurança** | `perfis de manete adulterados …` | Calibração com índice 99999 e `__proto__` no `localStorage` é ignorada; o perfil padrão é usado |
+| **Segurança** | `JSON quebrado no localStorage …` | A manete continua funcionando |
+
+Testes da v0.2.1 anterior (25):
 
 - **Ambiente:** abre a página num Chrome/Edge headless que emula um celular em paisagem (844 × 390, toque com até 5 dedos) e dispara toques reais pelo DevTools Protocol.
 - **Servidor:** a página é servida com as mesmas rotas e a mesma CSP do `server.rs`.
@@ -136,6 +261,7 @@ A CSP do servidor de teste é uma cópia da de `server.rs`. Se a CSP do servidor
 | --- | --- |
 | Frontend Vue (telas, composables) | Sem testes. Só verificação de tipos |
 | `controller.js`: reconexão, tela de código, vibração, tela cheia | Sem teste. Toque, manete, layout, tema e cores são cobertos por `npm run test:controller` |
+| Manetes físicas reais (Ace Pocket e outras) | Os perfis são testados com manetes simuladas. Os índices reais de cada aparelho só se confirmam no teste manual (roteiro, passo 10) |
 | Comportamento em celular real (Android/iOS) | O teste emula toque no Chrome de desktop. Navegadores de celular podem diferir (por exemplo, no raio do toque) |
 | Backend ViGEmBus real (Xbox 360 e DS4) | Só no Windows com o driver. A conversão para DS4 é testada, mas o envio ao driver não |
 | Expiração do pareamento por tempo (10 min) | Sem teste. Depende de relógio real |
@@ -161,6 +287,10 @@ Itens que o mantenedor confirmou rodando a v0.2.0 com celulares reais: pareament
 | 7 | Trocar de slot no PC um celular em D-Input com um em XInput | Cada um continua no seu modo |
 | 8 | Ligar uma manete Bluetooth com o celular em D-Input | Botões da tela somem, e a manete controla o DS4 virtual |
 | 9 | Segurar RB e L3 com o polegar perto da borda, nos dois temas | A tela não pisca; no PC o botão fica apertado sem interrupção |
+| 10 | Ligar a Ace Pocket (AceGamer) por Bluetooth, nos modos N-S e X-Input | Anote o nome que aparece em "Manete conectada" e o perfil escolhido. Confira em "Apertado agora" se o botão de baixo vira A/✕. Se não virar, teste os outros perfis e anote qual funcionou, para ajustar a detecção automática |
+| 11 | Calibrar uma manete qualquer e recarregar a página | A calibração continua valendo |
+| 12 | Com a Ace Pocket, tocar em **Calibrar só L2/R2 (ZL/ZR)** e apertar/soltar ZL e ZR | Os dois passos terminam. Em "Apertado agora", nada aparece com os gatilhos soltos; L2/R2 (ou LT/RT) aparecem ao apertar. Os outros botões continuam iguais |
+| 13 | Com a Ace Pocket parada, ler a linha **Diagnóstico**; depois apertar Select, Start, ZL e ZR, um de cada vez, nos modos N-S e X-Input | Anote o total de botões e eixos, os "Sensores ignorados" e o que aparece para cada botão (por exemplo, `b8`, `a4=+1.00`, ou "Outra manete …"). Se nada aparecer, o botão não chega ao navegador |
 
 ## Candidatos a próximos testes
 

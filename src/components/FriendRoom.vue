@@ -1,0 +1,209 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import type { FriendStatus, KnownHost } from "../types";
+import ConnectionBadge from "./ConnectionBadge.vue";
+
+const props = defineProps<{
+  status: FriendStatus | null;
+  hosts: KnownHost[];
+  error: string | null;
+  busy: boolean;
+  active: boolean;
+}>();
+const emit = defineEmits<{
+  join: [link: string];
+  leave: [];
+  reconnect: [publicKey: string];
+  forget: [publicKey: string];
+}>();
+
+const link = ref("");
+const copied = ref(false);
+
+const showStatus = computed(() => props.status !== null && props.status.phase !== "idle");
+const failed = computed(() => props.status?.phase === "error" || props.status?.phase === "rejected");
+
+function submit(): void {
+  const value = link.value.trim();
+  if (!value) return;
+  emit("join", value);
+  link.value = "";
+}
+
+async function copyCode(): Promise<void> {
+  const code = props.status?.answerCode;
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    copied.value = true;
+    setTimeout(() => (copied.value = false), 2000);
+  } catch {
+    /* o código continua visível para copiar à mão */
+  }
+}
+</script>
+
+<template>
+  <section class="panel" aria-labelledby="room-title">
+    <div class="panel__inner room">
+      <h2 id="room-title" class="label">Entrar na sala de um amigo</h2>
+
+      <form class="room__form" @submit.prevent="submit">
+        <label class="visually-hidden" for="room-link">Link de convite</label>
+        <input
+          id="room-link"
+          v-model="link"
+          class="input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Cole aqui o link de convite (pta1:…)"
+          :disabled="active"
+        />
+        <button class="btn" type="submit" :disabled="active || busy || !link.trim()">Entrar</button>
+      </form>
+
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+
+      <div v-if="showStatus && status" class="state" :class="{ 'state--failed': failed }" role="status">
+        <p class="state__head">
+          <ConnectionBadge v-if="status.phase === 'connected'" :link="status.route" />
+          <strong v-if="status.host">{{ status.host }}</strong>
+          <span v-if="status.slot" class="slot">P{{ status.slot }}</span>
+        </p>
+        <p>{{ status.message }}</p>
+
+        <div v-if="status.phase === 'awaitingHost' && status.answerCode" class="answer">
+          <label class="label" for="answer-out">Código de resposta (envie ao dono do PC)</label>
+          <textarea id="answer-out" class="code" readonly rows="4" :value="status.answerCode" @focus="($event.target as HTMLTextAreaElement).select()" />
+          <button class="btn" type="button" @click="copyCode">{{ copied ? "Copiado ✓" : "Copiar código" }}</button>
+        </div>
+
+        <p v-if="status.phase === 'connected'" class="label">
+          Ligue uma manete a este computador e aperte um botão: ela passa a controlar o jogo no PC do seu amigo.
+        </p>
+
+        <button v-if="active" class="btn btn--ghost" type="button" @click="emit('leave')">
+          {{ status.phase === "connected" ? "Sair da sala" : "Cancelar" }}
+        </button>
+      </div>
+
+      <div v-if="hosts.length" class="known">
+        <h3 class="label">Salas em que você já entrou</h3>
+        <p class="hint">Na mesma rede local, entra de novo sem convite se o dono do PC marcou você como confiável.</p>
+        <ul class="known__list">
+          <li v-for="h in hosts" :key="h.id.publicKey">
+            <span class="known__name">{{ h.id.nick }}#{{ h.id.tag }}</span>
+            <button class="btn btn--ghost" type="button" :disabled="active || busy" @click="emit('reconnect', h.id.publicKey)">
+              Reconectar
+            </button>
+            <button class="btn btn--ghost" type="button" :disabled="busy" @click="emit('forget', h.id.publicKey)">
+              Esquecer
+            </button>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.room {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.room__form {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.input,
+.code {
+  width: 100%;
+  padding: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+}
+
+.code {
+  resize: none;
+  word-break: break-all;
+}
+
+.state {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.state--failed {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+.state__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.slot {
+  font-weight: 700;
+  color: var(--accent-bright);
+}
+
+.answer {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.hint {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.known__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.known__list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.known__name {
+  flex: 1;
+  min-width: 140px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.btn--ghost {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.error {
+  color: var(--danger);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+</style>

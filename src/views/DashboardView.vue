@@ -1,16 +1,44 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import type { PublicIdentity } from "../types";
 import ThemeToggle from "../components/ThemeToggle.vue";
 import ServerStatusCard from "../components/ServerStatusCard.vue";
 import PairingDialog from "../components/PairingDialog.vue";
 import PlayerSlots from "../components/PlayerSlots.vue";
+import InviteDialog from "../components/InviteDialog.vue";
+import JoinRequestCards from "../components/JoinRequestCards.vue";
+import FriendRoom from "../components/FriendRoom.vue";
+import TrustedPeers from "../components/TrustedPeers.vue";
 import { useControllers } from "../composables/useControllers";
+import { usePeers } from "../composables/usePeers";
+import { useFriend } from "../composables/useFriend";
+import StreamPanel from "../components/StreamPanel.vue";
+import StreamPlayer from "../components/StreamPlayer.vue";
+import StreamSetupDialog from "../components/StreamSetupDialog.vue";
+import { useStream } from "../composables/useStream";
 
 const props = defineProps<{ identity: PublicIdentity }>();
 
 const fingerprint = computed(() => props.identity.publicKey.slice(0, 16));
 const { snapshot, error, disconnect, move } = useControllers();
+const peers = usePeers();
+const friend = useFriend();
+const stream = useStream();
+
+/**
+ * Player da transmissão recebida: fechado, aberto ou minimizado (Esc, com a
+ * conexão ainda aberta). Fecha sozinho se a transmissão acabar do outro lado.
+ */
+const viewer = ref<"closed" | "open" | "minimized">("closed");
+const incoming = computed(() => stream.snapshot.value?.incoming ?? null);
+const playerKey = computed(() => (incoming.value ? `${incoming.value.sid}-${incoming.value.offer}` : ""));
+watch(incoming, (inc) => {
+  if (!inc || inc.phase === "left") viewer.value = "closed";
+  // Resposta a "Voltar à transmissão" ou "Reconectar": abre direto, sem o aviso.
+  else if (inc.phase === "offered" && inc.rejoin) viewer.value = "open";
+});
+
+const setup = ref<InstanceType<typeof StreamSetupDialog> | null>(null);
 </script>
 
 <template>
@@ -37,9 +65,75 @@ const { snapshot, error, disconnect, move } = useControllers();
 
     <div class="dashboard__actions">
       <PairingDialog :snapshot="snapshot" />
+      <InviteDialog
+        :snapshot="peers.snapshot.value"
+        :create="peers.createInvite"
+        :cancel="peers.cancelInvite"
+        :submit-answer="peers.submitAnswer"
+      />
     </div>
 
+    <p v-if="peers.error.value" class="dashboard__error" role="alert">{{ peers.error.value }}</p>
+
     <PlayerSlots :snapshot="snapshot" :error="error" @move="move" @disconnect="disconnect" />
+
+    <div class="dashboard__top">
+      <TrustedPeers :peers="peers.snapshot.value?.trusted ?? []" @untrust="peers.untrust" />
+      <FriendRoom
+        :status="friend.status.value"
+        :hosts="friend.hosts.value"
+        :error="friend.error.value"
+        :busy="friend.busy.value"
+        :active="friend.active.value"
+        @join="friend.join"
+        @leave="friend.leave"
+        @reconnect="friend.reconnect"
+        @forget="friend.forget"
+      />
+    </div>
+
+    <StreamPanel
+      :snapshot="stream.snapshot.value"
+      :error="stream.error.value"
+      :busy="stream.busy.value"
+      :minimized="viewer === 'minimized'"
+      @setup="setup?.open()"
+      @stop="stream.stop"
+      @invite="stream.invite"
+      @watch="viewer = 'open'"
+      @refuse="stream.refuse"
+      @restore="viewer = 'open'"
+      @rejoin="stream.rejoin"
+      @dismiss="stream.dismiss"
+      @clear-notice="stream.clearNotice"
+    />
+
+    <StreamSetupDialog
+      ref="setup"
+      :links="stream.snapshot.value?.links ?? []"
+      :load-sources="stream.sources"
+      @start="stream.start"
+    />
+
+    <JoinRequestCards :pending="peers.snapshot.value?.pending ?? []" @decide="peers.decide" />
+
+    <StreamPlayer
+      v-if="viewer !== 'closed' && incoming && incoming.phase !== 'left'"
+      :key="playerKey"
+      :incoming="incoming"
+      :minimized="viewer === 'minimized'"
+      @minimize="viewer = 'minimized'"
+      @left="viewer = 'closed'"
+    />
+
+    <button
+      v-if="viewer === 'minimized' && incoming"
+      class="btn back-pill"
+      type="button"
+      @click="viewer = 'open'"
+    >
+      ▶ Voltar à transmissão de {{ incoming.peer }}
+    </button>
   </div>
 </template>
 
@@ -64,7 +158,24 @@ const { snapshot, error, disconnect, move } = useControllers();
 
 .dashboard__actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
   justify-content: center;
+}
+
+/* Sempre visível enquanto o player está minimizado. */
+.back-pill {
+  position: fixed;
+  bottom: var(--space-4);
+  left: 50%;
+  z-index: 90;
+  transform: translateX(-50%);
+  box-shadow: var(--glow);
+}
+
+.dashboard__error {
+  text-align: center;
+  color: var(--danger);
 }
 
 .brand {

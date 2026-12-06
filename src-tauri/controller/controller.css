@@ -282,7 +282,75 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 44px 16px 12px;
+  overflow-y: auto;
+}
+
+.physical__card {
+  width: min(560px, 100%);
+  padding: 14px 18px;
+}
+
+.physical__card h1 {
+  font-size: 1.05rem;
+}
+
+.physical__card p {
+  margin-bottom: 6px;
+  font-size: 0.8rem;
+}
+
+.physical__profile select {
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 0.9rem;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+
+.physical__note {
+  margin-top: 6px;
+}
+
+.physical__live {
+  min-height: 1.3em;
+  font-weight: 600;
+  color: var(--accent-bright);
+}
+
+/* `p.` iguala a especificidade de `.physical__card p` (declarada antes) e vence. */
+p.physical__diag-title {
+  margin: 4px 0 0;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* Índices crus: fonte monoespaçada, quebra de linha preservada (várias manetes). */
+p.physical__diag {
+  min-height: 1.2em;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  white-space: pre-line;
+  word-break: break-word;
+  color: var(--text);
+}
+
+.physical__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.cal-step {
+  font-size: 1.05rem;
+  font-weight: 600;
 }
 
 /* Nenhum gesto do navegador (rolagem, zoom, seleção, menu, realce de toque)
