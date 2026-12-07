@@ -1,0 +1,10 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["TEAMID.org.playtogetheranywhere.app"],
+        "components": [{ "/": "/join/*", "comment": "Convites do Play Together Anywhere" }]
+      }
+    ]
+  }
+}

@@ -1,5 +1,29 @@
 # Histórico
 
+## v0.5.2: controle adaptativo e execução com tela bloqueada (celular)
+
+Versão `0.5.2` em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. Protocolo de 16 bytes, convite e mensagens não mudaram. Detalhes em [controle-adaptativo.md](controle-adaptativo.md).
+
+- **Plugin próprio `pta-controller`** (`src-tauri/plugins/pta-controller`), só no celular: detecção de manetes (Android InputManager / iOS GameController), leitura nativa que vai direto ao Rust por JNI/FFI (`native_pad.rs`), Foreground Service com WakeLock parcial e notificação "Controle Ativo - Play Together Anywhere", Modo Economia OLED e trava de paisagem.
+- **Tela de controle** (`ControllerView.vue`): controle virtual Xbox completo com multitoque e resposta tátil (plugin oficial `haptics`); com manete física, o controle some e aparece o cartão da manete (nome, conexão, bateria, slot).
+- **Prioridade da manete física** em `friend.rs`: `send_native_input` liga a prioridade e `friend_input` (interface) é ignorado enquanto ela durar. A troca entre manete e toque acontece na mesma sessão, então o slot não muda. O Desktop nunca liga a prioridade.
+- **Fallback:** sem a ponte nativa, a tela de controle usa a Gamepad API da WebView.
+- **Decisão:** a sessão nativa (serviço, leitura da manete) acompanha a **conexão com a sala**, não a tela de controle aberta. Fechar a tela não derruba a manete nem o serviço.
+- **Limite conhecido:** com o painel apagado, o Android não entrega eventos de manete a apps. A sessão continua e os comandos voltam ao acender a tela (o app aparece por cima do bloqueio). O Modo Tela Bloqueada / OLED é o caminho para jogar sem olhar a tela, nos dois sistemas.
+- **Segurança (revisão antes do commit):** só a tela de controle aparece por cima da tela de bloqueio, e sair dela pede o desbloqueio do aparelho (comandos `lockscreen` e `unlock`). A notificação não mostra o Nick#ID na tela de bloqueio. Ferramentas de build atualizadas para fechar 5 alertas do `npm audit` (só de desenvolvimento): `vite` 6.4.6, `vue-tsc` 3, `typescript` 5.9. Com o TypeScript 5.9, `inputMessage` (streamMetrics.ts) passou a declarar `Uint8Array<ArrayBuffer>` (só o tipo).
+- **Pendente:** compilar e testar o iOS (Mac com Xcode).
+
+## v0.5.1-mobile-base: o mesmo app no Android e no iOS, com Deep Links e QR Code pela câmera
+
+Versão `0.5.1` em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. Protocolo, convite (`pta1:`) e mensagens não mudaram: Desktop e celular conversam entre si e com a v0.4.4. Detalhes em [mobile.md](mobile.md).
+
+- **Mesmo código nos dois.** Nenhuma tela foi duplicada. `usePlatform.ts` marca `<html data-platform>`, e `styles/mobile.css` só vale para `mobile`, então o layout do Desktop não muda.
+- **Cofre:** `OsVault` usa o Keychain no iOS (o mesmo `keyring` do macOS) e o Android Keystore no Android (`android-native-keyring-store`). Mesmo registro e mesmas regras.
+- **Deep Links:** esquema `pta1:` (o próprio texto do QR Code) e App Links / Universal Links em `https://<domínio>/join/…`. O convite recebido aparece no painel da sala e só conecta quando o usuário confirma.
+- **QR Code pela câmera:** botão **📷 Ler QR Code do convite**, só no celular.
+- **Plugins só no celular:** `tauri-plugin-deep-link` e `tauri-plugin-barcode-scanner` ficam em `cfg(any(target_os = "android", target_os = "ios"))` e não entram no build do Desktop.
+- **Pendente:** compilar e testar em aparelhos Android e iOS (sem SDK/NDK nem macOS na máquina desta etapa); publicar os arquivos `.well-known` num domínio real.
+
 ## v0.4.4: fim da transmissão ao fechar a janela, tela preta ao minimizar e R2 segurado no P1
 
 Os números de versão nos arquivos ficam a cargo do mantenedor (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`). Protocolo e mensagens não mudaram. **Atualize os dois PCs:** as três mudanças ficam no PC que **transmite**.

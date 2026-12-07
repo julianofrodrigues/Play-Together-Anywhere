@@ -1,6 +1,6 @@
 [package]
 name = "play-together-anywhere"
-version = "0.4.4"
+version = "0.5.2"
 description = "Play Together Anywhere"
 edition = "2021"
 rust-version = "1.77"
@@ -21,8 +21,6 @@ thiserror = "1"
 hex = "0.4"
 rand = "0.8"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
-# Cofre nativo: Windows Credential Manager, macOS Keychain, Secret Service (Linux).
-keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 # Servidor LAN (HTTP + WebSocket) para os controles de celular.
 axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "ws", "query"] }
 tokio = { version = "1", features = ["net", "time", "sync", "rt", "rt-multi-thread", "macros"] }
@@ -38,6 +36,21 @@ webrtc = "0.14"
 # Streaming (v0.4.0): Opus em Rust puro (sem cmake) e H.264 pelo Media Foundation do Windows.
 unsafe-libopus = "0.2"
 
+# Cofre nativo: Windows Credential Manager, macOS/iOS Keychain, Secret Service (Linux).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+# (v0.5.1) Android: o mesmo registro vai para o Android Keystore (SharedPreferences cifradas com chave do Keystore).
+[target.'cfg(target_os = "android")'.dependencies]
+keyring-core = "1"
+android-native-keyring-store = "1"
+# (v0.5.1) Só no celular: Deep Links (App Links / Universal Links / esquema pta1:) e leitura de QR Code pela câmera.
+# No Desktop estes plugins não são compilados, então o comportamento do PC não muda.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-deep-link = "2"
+tauri-plugin-barcode-scanner = "2"
+# (v0.5.2) Resposta tátil do controle virtual e plugin próprio da manete física / tela bloqueada.
+tauri-plugin-haptics = "2"
+tauri-plugin-pta-controller = { path = "plugins/pta-controller" }
 # Gamepad virtual (ViGEmBus) só existe no Windows.
 [target.'cfg(windows)'.dependencies]
 # "unstable_ds4" libera o envio de estado ao DualShock 4 virtual (modo D-Input).

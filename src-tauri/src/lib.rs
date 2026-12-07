@@ -6,6 +6,7 @@ mod friend;
 mod gamepad;
 mod identity;
 mod invite;
+mod native_pad;
 mod peers;
 mod protocol;
 mod rtc;
@@ -35,12 +36,47 @@ pub const FRIEND_EVENT: &str = "friend-status";
 /// Transmissão de tela: pares conectados, transmissão enviada e recebida (v0.4.0).
 pub const STREAM_EVENT: &str = "stream-changed";
 
+/// (v0.5.2) A manete física lida pelo código nativo (Android InputManager / iOS GameController)
+/// vai direto para a sala do amigo, sem passar pela WebView. Com a WebView pausada (tela apagando,
+/// app em segundo plano) a entrada e o heartbeat da sessão continuam.
+#[cfg(mobile)]
+fn connect_native_pad(friend: Arc<FriendClient>) {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    let seq = AtomicU16::new(0);
+    tauri_plugin_pta_controller::set_input_sink(move |p| {
+        let raw = native_pad::RawPad {
+            connected: p.connected,
+            buttons: p.buttons,
+            lt: p.lt,
+            rt: p.rt,
+            lx: p.lx,
+            ly: p.ly,
+            rx: p.rx,
+            ry: p.ry,
+        };
+        let packet = native_pad::to_packet(&raw, seq.fetch_add(1, Ordering::Relaxed));
+        let _ = friend.send_native_input(raw.connected, packet.to_vec());
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hub = Arc::new(Hub::new(gamepad::default_backend()));
     let identity = Arc::new(IdentityService::new(Box::new(OsVault)));
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // (v0.5.1) Celular: Deep Links (convite aberto direto no app) e câmera para ler o QR Code.
+    // No Desktop nada muda: os plugins nem são compilados.
+    // (v0.5.2) Também no celular: manete física nativa, Foreground Service com tela bloqueada,
+    // Modo Economia OLED (pta-controller) e resposta tátil do controle virtual (haptics).
+    #[cfg(mobile)]
+    let builder = builder
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_barcode_scanner::init())
+        .plugin(tauri_plugin_haptics::init())
+        .plugin(tauri_plugin_pta_controller::init());
+
+    builder
         .manage(identity.clone())
         .manage(hub.clone())
         .setup(move |app| {
@@ -78,6 +114,8 @@ pub fn run() {
 
             let friend = FriendClient::new(identity.clone(), trust, Some(net_path));
             friend.set_stream(stream.clone());
+            #[cfg(mobile)]
+            connect_native_pad(friend.clone());
             let handle = app.handle().clone();
             friend.set_listener(move |status| {
                 let _ = handle.emit(FRIEND_EVENT, status);

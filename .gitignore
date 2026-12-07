@@ -43,7 +43,31 @@ identity*.json
 node_modules/
 dist/
 src-tauri/target/
-src-tauri/gen/
+# (v0.5.1) gen/android e gen/apple (projetos nativos do celular) são versionados; só os esquemas gerados não.
+src-tauri/gen/schemas/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/local.properties
+src-tauri/gen/android/app/src/main/jniLibs/
+src-tauri/gen/apple/build/
+src-tauri/gen/apple/Externals/
+# (v0.5.2) Caches do Kotlin/Gradle, Xcode e builds dos plugins locais (src-tauri/plugins/*).
+.kotlin/
+.gradle/
+xcuserdata/
+DerivedData/
+*.xcuserstate
+src-tauri/plugins/*/target/
+src-tauri/plugins/*/android/build/
+src-tauri/plugins/*/android/.tauri/
+src-tauri/plugins/*/ios/.tauri/
+src-tauri/plugins/*/ios/.build/
+# Pacotes do app (vão para as Releases, não para o repositório) e assinatura Android.
+*.apk
+*.aab
+*.ipa
+key.properties
+keystore.properties
 
 # ---------------------------------------------------------------------------
 # Logs, temporários e relatórios

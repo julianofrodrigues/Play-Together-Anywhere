@@ -15,6 +15,10 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    // (v0.5.1) `tauri android dev` / `tauri ios dev` definem TAURI_DEV_HOST para o celular achar o Vite
+    // na rede. No Desktop a variável não existe e o servidor continua só em localhost.
+    host: process.env.TAURI_DEV_HOST || false,
+    hmr: process.env.TAURI_DEV_HOST ? { protocol: "ws", host: process.env.TAURI_DEV_HOST, port: 1421 } : undefined,
     watch: { ignored: ["**/src-tauri/**"] },
   },
 });

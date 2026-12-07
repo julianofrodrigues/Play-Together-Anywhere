@@ -16,6 +16,9 @@ import StreamPanel from "../components/StreamPanel.vue";
 import StreamPlayer from "../components/StreamPlayer.vue";
 import StreamSetupDialog from "../components/StreamSetupDialog.vue";
 import { useStream } from "../composables/useStream";
+import ControllerView from "./ControllerView.vue";
+import { isMobile } from "../composables/usePlatform";
+import { useControllerSession } from "../composables/useControllerSession";
 
 const props = defineProps<{ identity: PublicIdentity }>();
 
@@ -39,6 +42,16 @@ watch(incoming, (inc) => {
 });
 
 const setup = ref<InstanceType<typeof StreamSetupDialog> | null>(null);
+
+/**
+ * (v0.5.2) Celular: ao entrar na sala de um amigo, a tela de controle abre sozinha. Ela pode ser
+ * fechada (a conexão continua) e reaberta pelo painel da sala. No Desktop nada disso existe.
+ */
+const controllerOpen = ref(false);
+if (isMobile) {
+  useControllerSession(friend.status, friend.connected);
+  watch(friend.connected, (isConnected) => (controllerOpen.value = isConnected), { immediate: true });
+}
 </script>
 
 <template>
@@ -89,6 +102,7 @@ const setup = ref<InstanceType<typeof StreamSetupDialog> | null>(null);
         @leave="friend.leave"
         @reconnect="friend.reconnect"
         @forget="friend.forget"
+        @open-controller="controllerOpen = true"
       />
     </div>
 
@@ -124,6 +138,13 @@ const setup = ref<InstanceType<typeof StreamSetupDialog> | null>(null);
       :minimized="viewer === 'minimized'"
       @minimize="viewer = 'minimized'"
       @left="viewer = 'closed'"
+    />
+
+    <ControllerView
+      v-if="isMobile && controllerOpen && friend.connected.value && friend.status.value && viewer === 'closed'"
+      :status="friend.status.value"
+      @close="controllerOpen = false"
+      @leave="friend.leave"
     />
 
     <button

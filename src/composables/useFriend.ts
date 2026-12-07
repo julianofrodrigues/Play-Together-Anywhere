@@ -5,6 +5,12 @@ import type { FriendStatus, KnownHost } from "../types";
 import { buildPacket, samePacket } from "./friendPacket";
 import { streamViewerActive } from "./useStream";
 
+/**
+ * (v0.5.2) A tela de controle do celular (ControllerView) está aberta e cuida da entrada. Enquanto
+ * isso, o laço da Gamepad API abaixo fica parado para não haver duas fontes. No Desktop é sempre falso.
+ */
+export const mobileControllerActive = ref(false);
+
 /** Mesmo nome de `FRIEND_EVENT` em src-tauri/src/lib.rs. */
 const FRIEND_EVENT = "friend-status";
 const POLL_MS = 16;
@@ -82,8 +88,9 @@ export function useFriend() {
   function startSending(): void {
     if (timer) return;
     timer = setInterval(() => {
-      // Com o player aberto, a manete vai pelo canal da transmissão.
-      if (streamViewerActive.value) {
+      // Com o player aberto, a manete vai pelo canal da transmissão. (v0.5.2) Com a tela de
+      // controle do celular aberta, quem envia é ela (toque, manete nativa ou Gamepad API).
+      if (streamViewerActive.value || mobileControllerActive.value) {
         last = null;
         return;
       }

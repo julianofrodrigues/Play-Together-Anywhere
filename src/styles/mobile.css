@@ -1,0 +1,119 @@
+/*
+ * (v0.5.1) Ajustes para celular (Android e iOS), com toque em primeiro lugar.
+ *
+ * Tudo aqui vale só sob html[data-platform="mobile"] (definido em composables/usePlatform.ts),
+ * então o Desktop continua exatamente como era. As cores vêm dos tokens existentes
+ * (Modo Escuro e Modo Claro); este arquivo só mexe em espaçamento, tamanho de toque e fluxo.
+ */
+
+html[data-platform="mobile"] {
+  /* Sem zoom de texto automático ao girar a tela e sem atraso de toque duplo. */
+  -webkit-text-size-adjust: 100%;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-platform="mobile"] body {
+  /* Evita o "puxar para atualizar" e a rolagem elástica da WebView. */
+  overscroll-behavior: none;
+}
+
+/* Áreas seguras: notch, barra de gestos e cantos arredondados. */
+html[data-platform="mobile"] .app {
+  padding-top: env(safe-area-inset-top);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+}
+
+html[data-platform="mobile"] .shell {
+  align-items: flex-start;
+  padding: var(--space-4);
+}
+
+/* Alvos de toque de pelo menos 44px (recomendação de Apple e Google). */
+html[data-platform="mobile"] .btn,
+html[data-platform="mobile"] button {
+  min-height: 44px;
+}
+
+html[data-platform="mobile"] .btn {
+  justify-content: center;
+}
+
+html[data-platform="mobile"] select,
+html[data-platform="mobile"] .input {
+  min-height: 44px;
+}
+
+/* 16px nos campos: abaixo disso o iOS dá zoom ao focar. */
+html[data-platform="mobile"] input,
+html[data-platform="mobile"] textarea,
+html[data-platform="mobile"] select {
+  font-size: 16px;
+}
+
+html[data-platform="mobile"] .panel__inner {
+  padding: var(--space-4);
+}
+
+/* Sem passar o mouse não existe "hover": não deixa o brilho preso após o toque. */
+html[data-platform="mobile"] .btn:hover {
+  filter: none;
+}
+
+html[data-platform="mobile"] .btn:active {
+  filter: brightness(1.15);
+}
+
+/* Telas estreitas (celular em pé): empilha o que no Desktop fica lado a lado. */
+@media (max-width: 719.98px) {
+  html[data-platform="mobile"] .dashboard__actions {
+    flex-direction: column;
+  }
+
+  html[data-platform="mobile"] .dashboard__actions .btn {
+    width: 100%;
+  }
+
+  html[data-platform="mobile"] .room__form {
+    flex-direction: column;
+  }
+
+  html[data-platform="mobile"] .invite__body {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+
+  html[data-platform="mobile"] .invite__side {
+    justify-self: stretch;
+  }
+
+  html[data-platform="mobile"] .invite__body .qr img {
+    width: min(256px, calc(100vw - 96px));
+    height: auto;
+  }
+
+  html[data-platform="mobile"] .dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  html[data-platform="mobile"] .row .input {
+    min-width: 0;
+  }
+
+  /* "Arraste para trocar" não vale no toque: o seletor P1-P4 de cada controle faz o mesmo. */
+  html[data-platform="mobile"] .slots__header .hint {
+    display: none;
+  }
+
+  html[data-platform="mobile"] .slot__device {
+    cursor: default;
+  }
+
+  html[data-platform="mobile"] .back-pill {
+    bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 32px);
+  }
+}

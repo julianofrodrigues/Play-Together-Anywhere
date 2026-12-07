@@ -44,14 +44,57 @@ pub trait Vault: Send + Sync {
 }
 
 /// Cofre nativo do sistema operacional.
+///
+/// (v0.5.1) No iOS o `keyring` usa o Keychain (mesmo código do macOS). No Android
+/// o registro vai para o Android Keystore pelo `android-native-keyring-store`
+/// (veja o `impl` logo abaixo). O registro guardado é o mesmo JSON em todos os
+/// sistemas, com as mesmas regras: nada vai para a nuvem e nada é sobrescrito.
 pub struct OsVault;
 
+#[cfg(target_os = "android")]
+impl OsVault {
+    fn entry() -> Result<keyring_core::Entry, IdentityError> {
+        use std::sync::OnceLock;
+        // O cofre do Android é aberto uma vez e vira o padrão do `keyring-core`. O
+        // contexto do app (ndk-context) já foi preparado pelo Tauri antes do `setup`.
+        static STORE: OnceLock<Result<(), String>> = OnceLock::new();
+        STORE
+            .get_or_init(|| {
+                let store = android_native_keyring_store::Store::new().map_err(|e| e.to_string())?;
+                keyring_core::set_default_store(store);
+                Ok(())
+            })
+            .clone()
+            .map_err(IdentityError::Vault)?;
+        keyring_core::Entry::new(VAULT_SERVICE, VAULT_ACCOUNT).map_err(|e| IdentityError::Vault(e.to_string()))
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Vault for OsVault {
+    fn load(&self) -> Result<Option<String>, IdentityError> {
+        match Self::entry()?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(e) => Err(IdentityError::Vault(e.to_string())),
+        }
+    }
+
+    fn save(&self, secret: &str) -> Result<(), IdentityError> {
+        Self::entry()?
+            .set_password(secret)
+            .map_err(|e| IdentityError::Vault(e.to_string()))
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 impl OsVault {
     fn entry() -> Result<keyring::Entry, IdentityError> {
         keyring::Entry::new(VAULT_SERVICE, VAULT_ACCOUNT).map_err(|e| IdentityError::Vault(e.to_string()))
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Vault for OsVault {
     fn load(&self) -> Result<Option<String>, IdentityError> {
         match Self::entry()?.get_password() {

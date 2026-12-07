@@ -12,6 +12,7 @@
 //! confia no host se a chave pública bater com a do convite.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -114,6 +115,10 @@ pub struct FriendClient {
     net_override: Mutex<Option<NetConfig>>,
     /// Transmissão de tela com o dono da sala (v0.4.0).
     stream: Mutex<Option<Arc<StreamService>>>,
+    /// (v0.5.2) Celular: há uma manete física lida pelo código nativo (Android InputManager /
+    /// iOS GameController). Enquanto estiver ligado, a entrada vinda da interface (toque ou Gamepad
+    /// API) é ignorada: a manete física tem 100% da prioridade. No Desktop fica sempre desligado.
+    native_priority: AtomicBool,
 }
 
 /// Fecha a conexão WebRTC quando a sessão termina por qualquer caminho.
@@ -231,6 +236,7 @@ impl FriendClient {
             listener: Mutex::new(None),
             net_override: Mutex::new(None),
             stream: Mutex::new(None),
+            native_priority: AtomicBool::new(false),
         })
     }
 
@@ -381,6 +387,24 @@ impl FriendClient {
             let _ = s.input.send(bytes);
         }
         Ok(())
+    }
+
+    /// (v0.5.2) Entrada vinda da interface (toque na tela ou Gamepad API). Ignorada, sem erro,
+    /// enquanto a manete física nativa tiver a prioridade.
+    pub fn send_ui_input(&self, bytes: Vec<u8>) -> Result<(), String> {
+        if self.native_priority.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.send_input(bytes)
+    }
+
+    /// (v0.5.2) Entrada da manete física lida pelo código nativo do celular. `connected` liga ou
+    /// desliga a prioridade sobre a interface. Ao desconectar, o pacote enviado deve ser neutro: a
+    /// sessão (e o slot P1-P4) continua a mesma, só a origem da entrada muda.
+    pub fn send_native_input(&self, connected: bool, bytes: Vec<u8>) -> Result<(), String> {
+        let result = self.send_input(bytes);
+        self.native_priority.store(connected, Ordering::Release);
+        result
     }
 
     async fn run(&self, sid: u64, target: Target, mut input: watch::Receiver<Vec<u8>>) -> Outcome {
@@ -539,7 +563,7 @@ pub fn friend_leave(client: State<'_, Arc<FriendClient>>) {
 
 #[tauri::command]
 pub fn friend_input(client: State<'_, Arc<FriendClient>>, packet: Vec<u8>) -> Result<(), String> {
-    client.send_input(packet)
+    client.send_ui_input(packet)
 }
 
 #[tauri::command]
@@ -636,6 +660,28 @@ mod tests {
         })
         .await;
         assert!(c.send_input(vec![1, 2, 3]).is_err(), "pacote inválido é recusado");
+
+        // (v0.5.2) Manete física nativa do celular: tem prioridade sobre a interface (toque).
+        let slot_before = c.status().slot;
+        c.send_native_input(true, pressed(buttons::X)).unwrap();
+        c.send_ui_input(pressed(buttons::A)).unwrap();
+        wait_for("manete nativa no controle virtual", || {
+            h.backend.handles().first().map(|p| p.state().buttons) == Some(buttons::X)
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            h.backend.handles().first().map(|p| p.state().buttons),
+            Some(buttons::X),
+            "o toque não passa por cima da manete física"
+        );
+        // Manete desconectada: neutro, o toque volta a valer e o slot continua o mesmo.
+        c.send_native_input(false, InputPacket { flags: 0, state: PadState::default(), seq: 0 }.encode().to_vec())
+            .unwrap();
+        c.send_ui_input(pressed(buttons::Y)).unwrap();
+        wait_for("toque de volta", || h.backend.handles().first().map(|p| p.state().buttons) == Some(buttons::Y))
+            .await;
+        assert_eq!(c.status().slot, slot_before, "o slot não muda ao trocar manete por toque");
 
         // A sala fica na lista, e sair libera o slot.
         assert_eq!(c.hosts().len(), 1);

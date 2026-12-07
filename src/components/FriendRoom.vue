@@ -2,6 +2,9 @@
 import { computed, ref } from "vue";
 import type { FriendStatus, KnownHost } from "../types";
 import ConnectionBadge from "./ConnectionBadge.vue";
+import { useInviteIntake } from "../composables/useInviteIntake";
+import { inviteHostName } from "../composables/deepLink";
+import { isMobile } from "../composables/usePlatform";
 
 const props = defineProps<{
   status: FriendStatus | null;
@@ -15,10 +18,21 @@ const emit = defineEmits<{
   leave: [];
   reconnect: [publicKey: string];
   forget: [publicKey: string];
+  /** (v0.5.2) Só no celular. */
+  openController: [];
 }>();
 
 const link = ref("");
 const copied = ref(false);
+const intake = useInviteIntake();
+const incomingHost = computed(() => (intake.pending.value ? inviteHostName(intake.pending.value) : null));
+
+function acceptIncoming(): void {
+  const value = intake.pending.value;
+  if (!value) return;
+  intake.clear();
+  emit("join", value);
+}
 
 const showStatus = computed(() => props.status !== null && props.status.phase !== "idle");
 const failed = computed(() => props.status?.phase === "error" || props.status?.phase === "rejected");
@@ -63,6 +77,27 @@ async function copyCode(): Promise<void> {
         <button class="btn" type="submit" :disabled="active || busy || !link.trim()">Entrar</button>
       </form>
 
+      <!-- (v0.5.1) Celular: ler o QR Code do convite pela câmera. No Desktop este bloco não aparece. -->
+      <div v-if="intake.canScan" class="scan">
+        <button class="btn btn--ghost" type="button" :disabled="active || busy || intake.scanning.value" @click="intake.scanQr">
+          <span aria-hidden="true">📷</span>
+          {{ intake.scanning.value ? "Lendo…" : "Ler QR Code do convite" }}
+        </button>
+        <p v-if="intake.scanError.value" class="error" role="alert">{{ intake.scanError.value }}</p>
+      </div>
+
+      <!-- (v0.5.1) Convite recebido por Deep Link ou QR Code: só entra depois que o usuário confirma. -->
+      <div v-if="intake.pending.value" class="incoming" role="status">
+        <p>
+          Convite recebido<template v-if="incomingHost"> de <strong>{{ incomingHost }}</strong></template>.
+        </p>
+        <div class="incoming__actions">
+          <button class="btn" type="button" :disabled="active || busy" @click="acceptIncoming">Entrar na sala</button>
+          <button class="btn btn--ghost" type="button" @click="intake.clear()">Descartar</button>
+        </div>
+        <p v-if="active" class="hint">Saia da sala atual para usar este convite.</p>
+      </div>
+
       <p v-if="error" class="error" role="alert">{{ error }}</p>
 
       <div v-if="showStatus && status" class="state" :class="{ 'state--failed': failed }" role="status">
@@ -83,6 +118,15 @@ async function copyCode(): Promise<void> {
           Ligue uma manete a este computador e aperte um botão: ela passa a controlar o jogo no PC do seu amigo.
         </p>
 
+        <!-- (v0.5.2) Celular: volta para a tela de controle (toque ou manete física). -->
+        <button
+          v-if="isMobile && status.phase === 'connected'"
+          class="btn"
+          type="button"
+          @click="emit('openController')"
+        >
+          🎮 Abrir controle
+        </button>
         <button v-if="active" class="btn btn--ghost" type="button" @click="emit('leave')">
           {{ status.phase === "connected" ? "Sair da sala" : "Cancelar" }}
         </button>
@@ -197,6 +241,25 @@ async function copyCode(): Promise<void> {
 
 .error {
   color: var(--danger);
+}
+
+.scan {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.incoming {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.incoming__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .visually-hidden {

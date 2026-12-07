@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "org.playtogetheranywhere.app",
+      "sha256_cert_fingerprints": ["TROQUE:PELO:SHA256:DO:CERTIFICADO:DE:ASSINATURA"]
+    }
+  }
+]

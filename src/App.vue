@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { onMounted } from "vue";
 import { useIdentity } from "./composables/useIdentity";
+import { startDeepLinks } from "./composables/useInviteIntake";
 import AppFooter from "./components/AppFooter.vue";
 import OnboardingView from "./views/OnboardingView.vue";
 import DashboardView from "./views/DashboardView.vue";
 
 const { phase, identity, error, busy, load, create } = useIdentity();
 
-onMounted(load);
+onMounted(() => {
+  // (v0.5.1) Celular: escuta Deep Links (App Link, Universal Link, pta1:). No Desktop não faz nada.
+  void startDeepLinks();
+  void load();
+});
 </script>
 
 <template>

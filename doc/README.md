@@ -1,6 +1,6 @@
 # Documentação
 
-Documentação técnica do Play Together Anywhere (versão atual: v0.4.4).
+Documentação técnica do Play Together Anywhere (versão atual: v0.5.2).
 
 | Documento | Conteúdo |
 | --- | --- |
@@ -10,6 +10,8 @@ Documentação técnica do Play Together Anywhere (versão atual: v0.4.4).
 | [identidade.md](identidade.md) | Como Nick#ID e as chaves são gerados, guardados, protegidos e usados para assinar |
 | [temas.md](temas.md) | Design tokens, os dois temas e como adicionar um novo |
 | [testes.md](testes.md) | Testes existentes, último resultado e o que não é coberto |
+| [controle-adaptativo.md](controle-adaptativo.md) | (v0.5.2) Manete física no celular, controle virtual, prioridade, Foreground Service, Modo OLED |
+| [mobile.md](mobile.md) | (v0.5.1) App Android/iOS: paridade com o Desktop, cofre no Keystore/Keychain, Deep Links, QR Code, build |
 | [historico.md](historico.md) | O que foi feito em cada versão, decisões e pendências |
 | [build-0.4.3.md](build-0.4.3.md) | Checklist antes do build da 0.4.3 e roteiro de teste das correções |
 | [build-0.4.4.md](build-0.4.4.md) | Roteiro de teste da 0.4.4 (fim ao fechar a janela, tela preta ao minimizar, R2 no P1) |

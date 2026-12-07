@@ -114,7 +114,9 @@ export function readMetrics(stats: Iterable<Stat>, prev: StatsCursor | null): { 
 }
 
 /** Mensagem do canal "input": número da manete local (0 a 3) + pacote de 16 bytes. */
-export function inputMessage(padIndex: number, packet: Uint8Array): Uint8Array {
+// (v0.5.2) Tipo explícito `Uint8Array<ArrayBuffer>`: o TypeScript 5.7+ exige isso para
+// `RTCDataChannel.send`. Só o tipo muda; o conteúdo é o mesmo.
+export function inputMessage(padIndex: number, packet: Uint8Array): Uint8Array<ArrayBuffer> {
   if (packet.length !== 16 || padIndex < 0 || padIndex > 3) throw new Error("pacote de entrada inválido");
   const out = new Uint8Array(17);
   out[0] = padIndex;

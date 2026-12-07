@@ -1,6 +1,6 @@
 # Play Together Anywhere
 
-**Versão: v0.4.4** (Etapa 4: transmitir a janela do jogo e o som para vários amigos ao mesmo tempo, em qualquer sentido, com as manetes de quem assiste controlando o jogo). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+**Versão: v0.5.2** (Etapa 5.2: no celular, controle virtual completo que dá lugar à manete física assim que ela é conectada, e o controle continua ativo com a tela bloqueada). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
 
 **Autor:** Juliano Ferreira Rodrigues. © Juliano Ferreira Rodrigues, licença MIT (veja [Licença](#licença)).
 
@@ -31,6 +31,89 @@ Você não precisa instalar Node, Rust nem nada de programação.
 Requisitos: Windows 10 ou 11, 64 bits. Para transmitir a tela com pouco atraso, uma placa de vídeo com codificador H.264 (NVIDIA GTX 600 ou mais nova, Intel HD Graphics 4000 ou mais nova, AMD Radeon HD 7000 ou mais nova). Sem ela, o app usa o codificador por software do Windows, que pesa mais na CPU.
 
 Quem já usa uma versão anterior pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Use a mesma versão em todos os PCs.** A v0.4.4 ainda conversa com a v0.4.1 e a v0.4.3, mas as correções só valem com ela nos dois lados. A v0.4.0 não conversa com as versões mais novas.
+
+## Novidades da v0.5.2 (controle no celular)
+
+Ao entrar na sala de um amigo pelo app do celular, a **tela de controle** abre sozinha. O app do PC não mudou.
+
+- **Sem manete:** aparece um controle de Xbox completo na tela (gatilhos, dois analógicos, D-Pad, A/B/X/Y, Select, Home e Start). Dá para apertar vários botões ao mesmo tempo, e o celular vibra de leve a cada botão (desligue em **📳 Vibração**).
+- **Com manete:** ligue uma manete ao celular por **Bluetooth** ou **cabo USB-C (OTG)**. Os botões da tela somem e aparece um cartão com o nome da manete, a conexão, a bateria (se a manete informar) e o seu jogador (P1 a P4). A partir daí, só a manete comanda.
+- **A manete desligou?** Os botões da tela voltam na hora, e você continua no mesmo jogador.
+- **Tela bloqueada (Android):** enquanto você estiver na sala, aparece a notificação **"Controle Ativo - Play Together Anywhere"**. Ela mantém a conexão com o PC funcionando mesmo com a tela bloqueada, e ao acender a tela o controle aparece por cima do bloqueio, sem precisar da senha. Só o controle aparece: para fechá-lo ou sair da sala, o celular pede o desbloqueio (PIN ou digital), e o resto do app fica protegido.
+- **🔒 Tela bloqueada / Economia OLED (Android e iPhone):** a tela fica preta, com o brilho no mínimo, e não aceita toques. A manete continua funcionando, e a bateria dura mais. Para sair, **toque e segure na tela por 3 segundos**.
+- Os temas **Modo Escuro** e **Modo Claro** valem também para o controle.
+
+### Como usar o controle no celular
+
+1. Entre na sala de um amigo (QR Code, link ou **Reconectar**) e espere o dono do PC aceitar.
+2. A tela de controle abre deitada. **Sem manete**, jogue pelos botões da tela.
+3. **Com manete**, ligue-a ao celular:
+   - **Bluetooth:** coloque a manete em modo de pareamento e pareie em **Configurações → Bluetooth** do celular.
+   - **Cabo:** ligue a manete na porta USB-C (se ela tiver cabo USB-A, use um adaptador OTG).
+4. Para jogar com a tela "desligada", toque em **🔒 Tela bloqueada**. Para voltar, toque e segure por 3 segundos.
+5. **✕ Fechar** volta para a tela inicial sem sair da sala (o botão **🎮 Abrir controle** traz o controle de volta). **Sair da sala** desconecta.
+
+Na primeira vez, o Android pode pedir permissão para **mostrar notificações**. Permita: é a notificação "Controle Ativo". Sem ela o controle funciona igual, só sem o aviso.
+
+**Limites desta versão:**
+- Com a tela realmente apagada (botão de ligar), o Android não entrega os botões da manete a nenhum app. A conexão e o seu jogador continuam, e os comandos voltam assim que a tela acende. Para jogar sem olhar a tela, use **🔒 Tela bloqueada**.
+- No iPhone não existe controle com a tela bloqueada: use **🔒 Tela bloqueada**. A versão para iPhone ainda não foi compilada nem testada (precisa de um Mac).
+- O celular envia uma manete por vez (a primeira conectada).
+- A bateria da manete só aparece no Android 12 ou mais novo e se a manete informar.
+
+Detalhes técnicos: [doc/controle-adaptativo.md](doc/controle-adaptativo.md).
+
+## Novidades da v0.5.1-mobile-base (app no celular)
+
+O Play Together Anywhere agora também é um **app de celular (Android e iOS)**. É o mesmo app do PC, com as mesmas telas, o mesmo `Nick#ID`, os mesmos convites e os mesmos temas, só com o layout ajustado para o toque. Nada mudou no app do PC: ele continua com o mesmo visual e o mesmo comportamento, e PC e celular conversam entre si.
+
+### O que o app do celular faz
+
+| Recurso | PC | Celular |
+| --- | --- | --- |
+| Identidade `Nick#ID`, guardada no cofre do aparelho | ✅ cofre do Windows | ✅ Keystore (Android) / Keychain (iOS) |
+| Criar convite (link e QR Code) | ✅ | ✅ |
+| Entrar na sala colando o link | ✅ | ✅ |
+| **Ler o QR Code do convite com a câmera** | — | ✅ |
+| **Abrir o app direto pelo convite** | — | ✅ |
+| Aceitar ou recusar quem pede para entrar | ✅ | ✅ |
+| Amigos confiáveis | ✅ | ✅ |
+| Rede local (LAN Direta) e Internet P2P | ✅ | ✅ |
+| Jogadores P1–P4 (mudar a ordem, desconectar) | ✅ | ✅ |
+| Modo Escuro e Modo Claro | ✅ | ✅ |
+| Assistir à transmissão de um amigo | ✅ | ✅ |
+| Transmitir a tela e criar controles virtuais para os jogos | ✅ Windows | ❌ (o jogo roda no PC) |
+
+Como na versão do PC, a identidade existe só no aparelho: **não há conta nem servidor na nuvem**. Se você desinstalar o app no Android, o `Nick#ID` é apagado junto e um novo precisa ser criado.
+
+### Como usar no celular
+
+1. **Instale e abra o app.** Na primeira vez, escolha um Nick (3 a 20 letras, números, `_` ou `-`). O app cria o seu `Nick#1234` e o guarda no cofre do celular.
+2. **Entrar na sala de um amigo pelo QR Code:**
+   - **Com a câmera do celular:** aponte a câmera para o QR Code que aparece no PC do amigo (janela **Convidar amigo**) e toque no aviso para abrir o Play Together Anywhere. O app abre já com **"Convite recebido de Fulano#1234"**.
+   - **Pelo próprio app:** no painel **Entrar na sala de um amigo**, toque em **📷 Ler QR Code do convite**. Na primeira vez, permita o uso da câmera.
+   - Toque em **Entrar na sala**. O app nunca entra sozinho: sem o seu toque, nada acontece. **Descartar** apaga o convite recebido.
+3. **Entrar com um link recebido por mensagem:** toque no link `pta1:…` (o app abre sozinho) ou copie e cole no campo do painel.
+4. **Aprovação:** o dono da sala vê o seu `Nick#ID` e toca em **Aceitar**. Depois disso aparece o seu número de jogador (por exemplo **P2**).
+5. **Convidar alguém a partir do celular:** toque em **🤝 Convidar amigo** e depois em **Criar convite**. Mostre o QR Code ou toque em **Copiar link**. Os pedidos de entrada aparecem como cartões com **Aceitar** e **Recusar**, como no PC.
+6. **Jogadores:** no painel **Jogadores**, use o seletor **P1–P4** de cada controle para mudar a ordem (no celular ele substitui o "arrastar") e **Desconectar** para tirar alguém.
+7. **Tema:** o botão no topo alterna entre **Modo Escuro** e **Modo Claro**. A escolha fica salva.
+
+Use o celular e o PC na **mesma rede Wi-Fi** para a LAN Direta. Em redes diferentes vale a Internet P2P, com o código de resposta, como entre dois PCs.
+
+### Para quem compila
+
+O guia técnico (projetos Android/iOS, Deep Links, App Links, cofre e verificação) está em [doc/mobile.md](doc/mobile.md). Resumo:
+
+```powershell
+npm install
+npm run tauri android init   # uma vez; precisa do Android SDK, NDK e JDK 17
+npm run tauri android dev    # roda no emulador ou no celular ligado por USB
+npm run tauri ios init       # só no macOS com Xcode
+npm run tauri ios dev
+```
+
+**Situação desta versão:** o código do celular está pronto, e o app do PC foi recompilado e testado (build do frontend, testes JS e `cargo test`; detalhes em [doc/mobile.md](doc/mobile.md#verificação)). A compilação e o teste em aparelhos Android e iPhone ainda não foram feitos, porque exigem o Android SDK/NDK e um Mac. Os links `https://…/join/…` (App Links e Universal Links) só funcionam depois que os arquivos de verificação forem publicados num domínio; o link `pta1:` dos QR Codes já funciona sem isso.
 
 ## Novidades da v0.4.4
 
