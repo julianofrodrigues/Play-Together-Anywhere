@@ -1,6 +1,6 @@
 # Play Together Anywhere
 
-**Versão: v0.5.2** (Etapa 5.2: no celular, controle virtual completo que dá lugar à manete física assim que ela é conectada, e o controle continua ativo com a tela bloqueada). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+**Versão: v0.5.3** (Etapa 5.3: **Remote Play**, os jogos do PC em tela cheia no celular, com controle virtual ou manete ligada ao celular). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
 
 **Autor:** Juliano Ferreira Rodrigues. © Juliano Ferreira Rodrigues, licença MIT (veja [Licença](#licença)).
 
@@ -31,6 +31,56 @@ Você não precisa instalar Node, Rust nem nada de programação.
 Requisitos: Windows 10 ou 11, 64 bits. Para transmitir a tela com pouco atraso, uma placa de vídeo com codificador H.264 (NVIDIA GTX 600 ou mais nova, Intel HD Graphics 4000 ou mais nova, AMD Radeon HD 7000 ou mais nova). Sem ela, o app usa o codificador por software do Windows, que pesa mais na CPU.
 
 Quem já usa uma versão anterior pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Use a mesma versão em todos os PCs.** A v0.4.4 ainda conversa com a v0.4.1 e a v0.4.3, mas as correções só valem com ela nos dois lados. A v0.4.0 não conversa com as versões mais novas.
+
+## Novidades da v0.5.3 (Remote Play: jogos do PC no celular)
+
+Agora o celular também **mostra o jogo**. O PC transmite a janela do jogo (ou a tela inteira) e o som, e o celular abre tudo em tela cheia, deitado, com pouco atraso. Você joga pelos botões da tela ou por uma manete ligada ao celular. O app do PC continua igual: a transmissão é a mesma da v0.4, e PCs com a v0.5.3 seguem transmitindo e assistindo entre si como antes.
+
+- **Imagem e som:** vídeo H.264 decodificado pelo hardware do celular e som Opus em estéreo.
+- **Sem manete:** o controle de Xbox aparece por cima do jogo, meio transparente. Você escolhe a transparência.
+- **Com manete (Bluetooth ou USB-C):** os botões da tela somem. Fica só o jogo e, no canto, um indicador discreto com o atraso (ms), os quadros por segundo (FPS) e a rede (**LAN** ou **Internet**). A bolinha fica verde até 40 ms, amarela até 80 ms e vermelha acima disso.
+- **Menu rápido:** toque no botão discreto **⋮** na borda direita, ou deslize o dedo da borda direita para dentro. Ali você ajusta a transparência dos botões, troca o perfil de qualidade, liga ou desliga o som, troca o tema ou encerra a stream.
+- **Perfis de qualidade:**
+
+| Perfil | Quando usar | O que muda |
+| --- | --- | --- |
+| ⚡ **Latência mínima** (padrão) | Celular e PC na mesma rede, Wi-Fi 5 GHz | Qualidade máxima, nenhum atraso extra |
+| ⚖️ **Equilibrado** | Wi-Fi comum, com engasgos de vez em quando | Até 10 Mbit/s e um pequeno buffer (40 ms) |
+| 📶 **Rede fraca** | 4G/5G, ou longe do roteador | Até 4 Mbit/s e buffer de 120 ms |
+
+  O limite de qualidade vale para todos que assistem à mesma transmissão. O PC mostra "pediu até N Mbit/s" ao lado de quem pediu.
+- Os temas **Modo Escuro** e **Modo Claro** valem também para os botões e para o menu.
+
+### Passo a passo: jogar os jogos do PC no celular
+
+**No PC (uma vez):** instale o Play Together Anywhere v0.5.3 e o driver **ViGEmBus** (veja [Antes da primeira vez](#antes-da-primeira-vez-só-no-windows-uma-vez-só)). Sem ele, o jogo não recebe os comandos do celular.
+
+1. **Ligue os dois na mesma rede Wi-Fi.** De preferência, ligue o PC por cabo ao roteador e use o Wi-Fi de 5 GHz no celular. Em redes diferentes também funciona (Internet P2P), com um pouco mais de atraso.
+2. **Abra o jogo no PC.** Se puder, use o modo **janela** ou **janela sem bordas** do jogo. Isso facilita a captura.
+3. **Coloque o celular na sala do PC:**
+   1. No PC, clique em **🤝 Convidar amigo** e depois em **Criar convite**.
+   2. No celular, toque em **📷 Ler QR Code do convite** e aponte para o QR Code do PC. Depois toque em **Entrar na sala**.
+   3. No PC, clique em **Aceitar** no cartão com o `Nick#ID` do celular. Para não precisar disso da próxima vez, marque o celular como confiável.
+   4. O celular mostra o seu jogador (por exemplo **P1**), e a tela de controle abre.
+4. **Transmita o jogo para o celular (no PC):**
+   1. No painel **Transmissão de tela**, clique em **📺 Transmitir**.
+   2. Escolha a janela do jogo, ou **Tela inteira**.
+   3. Marque o celular na lista e confirme.
+5. **Aceite no celular:** aparece o aviso **"Fulano quer transmitir para você"**. Toque em **🎮 Jogar no celular**. O jogo abre em tela cheia, deitado.
+   - Se aparecer **🔊 Tocar para ativar o som**, toque nele. Alguns celulares só liberam o som depois de um toque.
+6. **Jogue:**
+   - **Pelos botões da tela:** eles ficam por cima do jogo. Para enxergar melhor, abra o menu (**⋮**) e diminua a **Opacidade dos botões**.
+   - **Por uma manete:** pareie a manete no Bluetooth do celular, ou ligue-a na porta USB-C (com adaptador OTG, se precisar). Os botões da tela somem na hora. Se a manete desligar, eles voltam.
+7. **Se travar ou engasgar:** abra o menu e troque para **⚖️ Equilibrado** ou **📶 Rede fraca**. Se a conexão cair, o app tenta reconectar sozinho até 5 vezes. Depois disso aparece **↻ Reconectar**.
+8. **Para parar:** no menu, toque em **⏹ Encerrar stream**. Você continua na sala e volta à tela de controle. Para jogar de novo enquanto o PC estiver transmitindo, toque em **✕ Fechar** na tela de controle e depois em **▶ Voltar à transmissão**, no painel **Transmissão de tela**. No PC, **⏹ Parar transmissão** encerra para todos.
+
+**Limites desta versão:**
+- O PC transmite em H.264. O celular está pronto para HEVC (H.265), mas o PC ainda não envia nesse formato.
+- O app do celular ainda não foi compilado nem testado em aparelhos. É preciso o Android SDK/NDK, e um Mac para o iPhone. Veja [doc/mobile.md](doc/mobile.md).
+- No iPhone a tela não gira sozinha: deite o aparelho.
+- O celular envia uma manete por vez.
+
+Detalhes técnicos: [doc/remote-play.md](doc/remote-play.md).
 
 ## Novidades da v0.5.2 (controle no celular)
 
@@ -722,7 +772,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 
 No PowerShell, use `npm.cmd` no lugar de `npm` se o Windows bloquear scripts ("execução de scripts foi desabilitada").
 
-O `npm run tauri build` gera os instaladores em `src-tauri/target/release/bundle/`. A primeira vez pode levar mais de 20 minutos. O script copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag `v0.4.4` e anexe os arquivos dessa pasta.
+O `npm run tauri build` gera os instaladores em `src-tauri/target/release/bundle/`. A primeira vez pode levar mais de 20 minutos. O script copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag da versão (por exemplo `v0.5.3`) e anexe os arquivos dessa pasta.
 
 Para uma versão nova, troque o número em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. O rodapé do app lê a versão do `package.json` no build, e o script de release, a do `tauri.conf.json`. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
 
@@ -733,7 +783,7 @@ cd src-tauri
 cargo test
 ```
 
-São 119 testes: 118 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes da v0.4.3 e da v0.4.4 estão descritos em [doc/historico.md](doc/historico.md). Os 84 da v0.3.0 cobrem:
+São 127 testes (v0.5.3): 126 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes de cada versão estão descritos em [doc/historico.md](doc/historico.md) e [doc/testes.md](doc/testes.md). Os 84 da v0.3.0 cobrem:
 
 - o convite de amigo: assinatura do Nick#ID (inclusive forjada e repetida), aprovação, recusa, amigo confiável, convite de uso único e sala cheia;
 - a conexão **LAN Direta** ponta a ponta (descoberta por UDP, WebSocket, cartão e entrada no controle virtual) e a **Internet P2P** ponta a ponta com WebRTC real (dois pares no mesmo PC, sem STUN);
@@ -778,7 +828,15 @@ São 11 testes (Node 22.18 ou mais novo):
 npm run test:stream
 ```
 
-São 5 testes do `streamMetrics.ts` (Node 22.18 ou mais novo): endereços de rede local, modo LAN / Internet / TURN, FPS e latência a partir do `getStats()`, Opus estéreo na resposta SDP e a mensagem de 17 bytes do canal `input`.
+São 6 testes do `streamMetrics.ts` (Node 22.18 ou mais novo): endereços de rede local, modo LAN / Internet / TURN, FPS e latência a partir do `getStats()`, codec e decodificação por hardware (v0.5.3), Opus estéreo na resposta SDP e a mensagem de 17 bytes do canal `input`.
+
+### Testes do app no celular (inclui o Remote Play)
+
+```bash
+npm run test:mobile
+```
+
+Deep Links, detecção de plataforma, controle virtual de toque e, desde a v0.5.3, as regras do Remote Play (`tests/remote-play.test.mjs`): perfis e o pedido de taxa no formato do PC, opacidade, ordem dos codecs, sequência dos pacotes, gesto da borda e cor do indicador.
 
 ### Testes da página do celular
 
@@ -809,7 +867,7 @@ A página do celular fica em `src-tauri/controller/` e é HTML, CSS e JavaScript
 
 ## Documentação técnica
 
-Veja a pasta [`doc/`](doc/README.md): arquitetura, controles de celular, protocolo, identidade, temas, testes e histórico.
+Veja a pasta [`doc/`](doc/README.md): arquitetura, controles de celular, protocolo, identidade, temas, testes, Remote Play (v0.5.3) e histórico.
 
 ## Observações
 

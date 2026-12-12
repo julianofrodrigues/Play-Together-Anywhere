@@ -141,6 +141,8 @@ export interface StreamViewer {
   /** "left" = saiu, recusou ou caiu; pode voltar enquanto a transmissão durar. */
   phase: "invited" | "connecting" | "watching" | "left";
   note: string | null;
+  /** (v0.5.3) Limite de taxa pedido por este amigo (perfil do Remote Play), em bit/s. */
+  maxBitrate?: number | null;
 }
 
 /** Espelha `OutgoingView` em src-tauri/src/stream/mod.rs: a sua transmissão. */

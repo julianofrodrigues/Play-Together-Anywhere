@@ -9,10 +9,17 @@
 //! atrasado nunca segura os seguintes. Cada mensagem tem 17 bytes: o número da
 //! manete local de quem assiste (0 a 3) e o pacote de 16 bytes de
 //! `protocol.rs`.
+//!
+//! (v0.5.3) O mesmo canal aceita também **mensagens de texto** curtas (JSON) com
+//! pedidos de quem assiste, como o limite de taxa de vídeo do perfil escolhido
+//! no Remote Play do celular: `{"type":"maxBitrate","bps":4000000}` (ou
+//! `"bps":null` para tirar o limite). Versões antigas ignoram texto nesse canal,
+//! então PCs e celulares de versões diferentes continuam se entendendo.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde::Deserialize;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::MediaEngine;
@@ -40,6 +47,9 @@ pub const INPUT_LABEL: &str = "input";
 pub const MAX_LOCAL_PADS: usize = 4;
 const GATHER_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// (v0.5.3) Maior mensagem de texto aceita no canal "input" (pedidos de quem assiste).
+pub const MAX_CONTROL_LEN: usize = 256;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewerEvent {
     /// A imagem começou a chegar ao amigo.
@@ -47,6 +57,27 @@ pub enum ViewerEvent {
     /// A conexão caiu (rede, firewall).
     Failed,
     Closed,
+    /// (v0.5.3) Quem assiste pediu um limite de taxa de vídeo, em bit/s (`None` = sem limite).
+    /// O valor ainda não foi validado: `StreamService` limita a faixa e a frequência.
+    MaxBitrate(Option<u32>),
+}
+
+/// Pedidos em texto (JSON) de quem assiste, no canal "input".
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Control {
+    MaxBitrate { bps: Option<u32> },
+}
+
+/// (v0.5.3) Lê um pedido de quem assiste. Texto grande demais, JSON inválido ou pedido
+/// desconhecido devolve `None` (é ignorado, como os pacotes de manete fora do formato).
+pub fn parse_control(data: &[u8]) -> Option<ViewerEvent> {
+    if data.len() > MAX_CONTROL_LEN {
+        return None;
+    }
+    // Um pedido só por enquanto: um `type` novo vira uma variante nova (e um `match`) aqui.
+    let Control::MaxBitrate { bps } = serde_json::from_slice::<Control>(data).ok()?;
+    Some(ViewerEvent::MaxBitrate(bps.filter(|&b| b > 0)))
 }
 
 pub type ViewerEventFn = Arc<dyn Fn(ViewerEvent) + Send + Sync>;
@@ -223,9 +254,13 @@ impl ViewerConn {
             .await
             .map_err(rtc_err)?;
         let router = inputs.clone();
+        let control = on_event.clone();
         dc.on_message(Box::new(move |m: DataChannelMessage| {
             if !m.is_string {
                 router.apply(&m.data);
+            } else if let Some(ev) = parse_control(&m.data) {
+                // (v0.5.3) Pedido de quem assiste (perfil de taxa do Remote Play).
+                control(ev);
             }
             Box::pin(async {})
         }));
@@ -343,6 +378,21 @@ mod tests {
         beto.apply(&packet(0, buttons::Y));
         assert_eq!(hub.snapshot().slots.iter().filter(|s| s.device.is_some()).count(), 1);
         assert_eq!(backend.handles()[1].state().buttons, buttons::Y);
+    }
+
+    /// (v0.5.3) Pedido de limite de taxa do Remote Play, em texto no canal "input".
+    #[test]
+    fn control_messages_are_parsed_and_garbage_ignored() {
+        assert_eq!(parse_control(br#"{"type":"maxBitrate","bps":4000000}"#), Some(ViewerEvent::MaxBitrate(Some(4_000_000))));
+        assert_eq!(parse_control(br#"{"type":"maxBitrate","bps":null}"#), Some(ViewerEvent::MaxBitrate(None)));
+        assert_eq!(parse_control(br#"{"type":"maxBitrate","bps":0}"#), Some(ViewerEvent::MaxBitrate(None)), "zero = sem limite");
+        // Pedido desconhecido, número negativo ou grande demais para u32, JSON quebrado e texto enorme.
+        assert_eq!(parse_control(br#"{"type":"kickEveryone"}"#), None);
+        assert_eq!(parse_control(br#"{"type":"maxBitrate","bps":-5}"#), None);
+        assert_eq!(parse_control(br#"{"type":"maxBitrate","bps":99999999999}"#), None);
+        assert_eq!(parse_control(b"{ x"), None);
+        let big = format!(r#"{{"type":"maxBitrate","bps":1000000,"pad":"{}"}}"#, "a".repeat(MAX_CONTROL_LEN));
+        assert_eq!(parse_control(big.as_bytes()), None);
     }
 
     #[test]

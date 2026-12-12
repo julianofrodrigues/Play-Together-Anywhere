@@ -295,6 +295,18 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the immersive command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-immersive",
+          "markdownDescription": "Enables the immersive command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the immersive command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-immersive",
+          "markdownDescription": "Denies the immersive command without any pre-configured scope."
+        },
+        {
           "description": "Enables the landscape command without any pre-configured scope.",
           "type": "string",
           "const": "allow-landscape",
@@ -379,10 +391,10 @@
           "markdownDescription": "Denies the watch command without any pre-configured scope."
         },
         {
-          "description": "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED e orientação do controle.\n#### This default permission set includes:\n\n- `allow-watch`\n- `allow-start`\n- `allow-stop`\n- `allow-oled`\n- `allow-landscape`\n- `allow-lockscreen`\n- `allow-unlock`",
+          "description": "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle e tela cheia do Remote Play.\n#### This default permission set includes:\n\n- `allow-watch`\n- `allow-start`\n- `allow-stop`\n- `allow-oled`\n- `allow-landscape`\n- `allow-lockscreen`\n- `allow-unlock`\n- `allow-immersive`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED e orientação do controle.\n#### This default permission set includes:\n\n- `allow-watch`\n- `allow-start`\n- `allow-stop`\n- `allow-oled`\n- `allow-landscape`\n- `allow-lockscreen`\n- `allow-unlock`"
+          "markdownDescription": "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle e tela cheia do Remote Play.\n#### This default permission set includes:\n\n- `allow-watch`\n- `allow-start`\n- `allow-stop`\n- `allow-oled`\n- `allow-landscape`\n- `allow-lockscreen`\n- `allow-unlock`\n- `allow-immersive`"
         }
       ]
     }

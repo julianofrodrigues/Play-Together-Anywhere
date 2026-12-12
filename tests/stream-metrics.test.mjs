@@ -78,6 +78,24 @@ test("FPS, RTT e latência estimada (média do último intervalo)", () => {
   assert.equal(second.metrics.width, 1920);
 });
 
+test("(v0.5.3) codec e decodificação por hardware do vídeo recebido", () => {
+  const local = cand("L", "host", "192.168.0.5");
+  const remote = cand("R", "host", "192.168.0.9");
+  const stats = report({
+    local,
+    remote,
+    video: { codecId: "C", decoderImplementation: "MediaCodec", powerEfficientDecoder: true },
+  });
+  stats.push({ id: "C", type: "codec", mimeType: "video/H264" });
+  const m = readMetrics(stats, null).metrics;
+  assert.equal(m.codec, "H264");
+  assert.equal(m.decoder, "MediaCodec");
+  assert.equal(m.hardwareDecoder, true);
+  // Navegador que não informa: nada inventado.
+  const none = readMetrics(report({ local, remote }), null).metrics;
+  assert.deepEqual([none.codec, none.decoder, none.hardwareDecoder], [null, null, null]);
+});
+
 test("resposta SDP pede Opus estéreo só na linha do Opus", () => {
   const sdp = [
     "v=0",

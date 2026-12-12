@@ -96,6 +96,16 @@ class ControllerPlugin: Plugin {
     invoke.resolve()
   }
 
+  /// (v0.5.3) Remote Play em tela cheia: no iOS a área segura (notch, barra de início) é tratada
+  /// pela interface com `env(safe-area-inset-*)`; aqui só impede a tela de apagar sozinha.
+  @objc public func immersive(_ invoke: Invoke) throws {
+    let on = (try invoke.parseArgs(ToggleArgs.self)).on ?? false
+    DispatchQueue.main.async {
+      UIApplication.shared.isIdleTimerDisabled = on || self.sessionActive || self.savedBrightness != nil
+    }
+    invoke.resolve()
+  }
+
   // MARK: manetes
 
   @objc private func changed() {

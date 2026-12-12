@@ -8,6 +8,7 @@ cargo test          # testes do backend
 cd ..
 npm run test:friend       # pacote de entrada do cliente de amigo (Node 22.18+)
 npm run test:stream       # métricas e canal de manetes do player de transmissão (Node 22.18+)
+npm run test:mobile       # Deep Links, plataforma, controle de toque e Remote Play (v0.5.3)
 npx vue-tsc --noEmit   # verificação de tipos do frontend (também: npm run typecheck)
 npm run test:controller   # página do celular num navegador real (Node 22+ e Chrome/Edge/Chromium)
 ```
@@ -21,7 +22,19 @@ cd src-tauri
 cargo test stream::tests::end_to_end -- --ignored --nocapture
 ```
 
-## Último resultado verificado (v0.4.1)
+## Último resultado verificado (v0.5.3)
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test --lib` (Windows) | 127 testes: **126 passaram**, 1 ignorado (ponta a ponta com monitor). Antes das mudanças: 123 passaram. Os 3 novos: `stream::sender::tests::control_messages_are_parsed_and_garbage_ignored`, `stream::tests::viewer_bitrate_caps_lower_the_shared_rate_and_go_away_when_they_leave`, `native_pad::tests::forwarding_to_the_ui_is_opt_in_and_serializes_as_expected` |
+| `node --test tests/` | **125 testes, 125 passaram** (antes: 119). Novos: 5 em `tests/remote-play.test.mjs` e 1 em `tests/stream-metrics.test.mjs`. Numa rodada anterior, 2 testes de navegador (página do controle do PC, que não mudou, e sensíveis a tempo nesta máquina) falharam; a rodada seguinte passou inteira |
+| `npx vue-tsc --noEmit` | Sem erros |
+| `cargo clippy --lib` | 8 avisos, todos em código anterior à v0.5.3 (`friend.rs`, `peers.rs`, `rtc.rs`, `controllers.rs`, `capture_win.rs`, `encoder_win.rs`). Nenhum no código novo |
+| `npm audit --omit=dev` | 0 vulnerabilidades |
+
+Não coberto na v0.5.3: compilar e rodar o app em Android e iOS (sem SDK/NDK e sem Mac nesta máquina), o código nativo novo (`immersive` em Kotlin e Swift), a tela do Remote Play numa WebView real e uma transmissão PC → celular numa rede real. `npm run build` não foi rodado nesta etapa (pedido do mantenedor); a verificação de tipos cobre o frontend.
+
+## Resultado da v0.4.1 (referência)
 
 | Verificação | Resultado |
 | --- | --- |

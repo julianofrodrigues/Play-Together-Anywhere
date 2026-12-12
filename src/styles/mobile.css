@@ -66,6 +66,16 @@ html[data-platform="mobile"] .btn:active {
   filter: brightness(1.15);
 }
 
+/*
+ * (v0.5.3) Aviso "quer transmitir para você" (StreamPanel) por cima da tela de controle
+ * (z-index 80): quem está jogando pelo celular vê o convite do Remote Play sem fechar o controle.
+ */
+html[data-platform="mobile"] .offer {
+  z-index: 95;
+  right: max(var(--space-3), env(safe-area-inset-right));
+  bottom: max(var(--space-3), env(safe-area-inset-bottom));
+}
+
 /* Telas estreitas (celular em pé): empilha o que no Desktop fica lado a lado. */
 @media (max-width: 719.98px) {
   html[data-platform="mobile"] .dashboard__actions {

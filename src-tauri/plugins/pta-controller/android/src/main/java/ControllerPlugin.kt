@@ -56,6 +56,7 @@ class ToggleArgs {
  *   WakeLock parcial, a tela ligada e a exibição por cima da tela de bloqueio.
  * - `oled`: Modo Economia OLED (brilho mínimo, barras do sistema escondidas).
  * - `landscape`: trava o controle em paisagem.
+ * - `immersive` (v0.5.3): tela cheia do Remote Play (sem barras, por baixo do notch, tela ligada).
  */
 @TauriPlugin
 class ControllerPlugin(private val activity: Activity) : Plugin(activity), InputManager.InputDeviceListener {
@@ -65,6 +66,8 @@ class ControllerPlugin(private val activity: Activity) : Plugin(activity), Input
     private var channel: Channel? = null
     private var sessionActive = false
     private var savedBrightness: Float? = null
+    /** (v0.5.3) Remote Play em tela cheia (comando `immersive`). */
+    private var immersiveOn = false
     private val batteryTick = object : Runnable {
         override fun run() {
             emit()
@@ -156,6 +159,17 @@ class ControllerPlugin(private val activity: Activity) : Plugin(activity), Input
     fun oled(invoke: Invoke) {
         val on = invoke.parseArgs(ToggleArgs::class.java).on
         activity.runOnUiThread { applyOled(on) }
+        invoke.resolve()
+    }
+
+    /**
+     * (v0.5.3) Remote Play em tela cheia: esconde as barras do sistema (voltam com um deslize da
+     * borda), desenha por baixo do notch em paisagem e mantém a tela ligada enquanto o jogo passa.
+     */
+    @Command
+    fun immersive(invoke: Invoke) {
+        val on = invoke.parseArgs(ToggleArgs::class.java).on
+        activity.runOnUiThread { applyImmersive(on) }
         invoke.resolve()
     }
 
@@ -258,6 +272,7 @@ class ControllerPlugin(private val activity: Activity) : Plugin(activity), Input
         PadSessionService.stop(activity)
         activity.runOnUiThread {
             applyOled(false)
+            applyImmersive(false)
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             setShowWhenLocked(false)
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -289,10 +304,33 @@ class ControllerPlugin(private val activity: Activity) : Plugin(activity), Input
         } else {
             savedBrightness?.let { lp.screenBrightness = it }
             savedBrightness = null
-            if (!sessionActive) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            bars.show(WindowInsetsCompat.Type.systemBars())
+            if (!sessionActive && !immersiveOn) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            // (v0.5.3) No Remote Play as barras continuam escondidas.
+            if (!immersiveOn) bars.show(WindowInsetsCompat.Type.systemBars())
         }
         window.attributes = lp
+    }
+
+    /** (v0.5.3) Tela cheia do Remote Play. Veja o comando `immersive`. */
+    private fun applyImmersive(on: Boolean) {
+        immersiveOn = on
+        val window = activity.window
+        val bars = WindowInsetsControllerCompat(window, window.decorView)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode =
+                if (on) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            window.attributes = lp
+        }
+        if (on) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            if (!sessionActive && savedBrightness == null) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (savedBrightness == null) bars.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun requestNotificationPermission() {

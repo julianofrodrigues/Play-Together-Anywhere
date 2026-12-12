@@ -39,8 +39,11 @@ pub const STREAM_EVENT: &str = "stream-changed";
 /// (v0.5.2) A manete física lida pelo código nativo (Android InputManager / iOS GameController)
 /// vai direto para a sala do amigo, sem passar pela WebView. Com a WebView pausada (tela apagando,
 /// app em segundo plano) a entrada e o heartbeat da sessão continuam.
+///
+/// (v0.5.3) Durante o Remote Play, o mesmo pacote também vai para a interface (evento
+/// `native-pad-input`), que o envia pelo canal "input" da transmissão. Veja `native_pad.rs`.
 #[cfg(mobile)]
-fn connect_native_pad(friend: Arc<FriendClient>) {
+fn connect_native_pad(app: tauri::AppHandle, friend: Arc<FriendClient>) {
     use std::sync::atomic::{AtomicU16, Ordering};
     let seq = AtomicU16::new(0);
     tauri_plugin_pta_controller::set_input_sink(move |p| {
@@ -55,6 +58,10 @@ fn connect_native_pad(friend: Arc<FriendClient>) {
             ry: p.ry,
         };
         let packet = native_pad::to_packet(&raw, seq.fetch_add(1, Ordering::Relaxed));
+        if native_pad::forward_enabled() {
+            let forwarded = native_pad::ForwardedPad { connected: raw.connected, packet: packet.to_vec() };
+            let _ = app.emit(native_pad::NATIVE_PAD_EVENT, forwarded);
+        }
         let _ = friend.send_native_input(raw.connected, packet.to_vec());
     });
 }
@@ -115,7 +122,7 @@ pub fn run() {
             let friend = FriendClient::new(identity.clone(), trust, Some(net_path));
             friend.set_stream(stream.clone());
             #[cfg(mobile)]
-            connect_native_pad(friend.clone());
+            connect_native_pad(app.handle().clone(), friend.clone());
             let handle = app.handle().clone();
             friend.set_listener(move |status| {
                 let _ = handle.emit(FRIEND_EVENT, status);
@@ -160,6 +167,7 @@ pub fn run() {
             stream::stream_viewer_rejoin,
             stream::stream_viewer_dismiss,
             stream::stream_clear_notice,
+            native_pad::native_pad_forward,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao montar o Play Together Anywhere")

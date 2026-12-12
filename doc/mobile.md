@@ -26,7 +26,8 @@ O app do celular é **o mesmo app do Desktop**: o mesmo backend Rust (`src-tauri
 | LAN Direta e Internet P2P (WebRTC) | ✅ | ✅ | Mesmo código (`friend.rs`, `peers.rs`, `rtc.rs`) |
 | Slots P1–P4 (mover, desconectar) | ✅ | ✅ | No celular, o seletor P1–P4 substitui o arrastar |
 | Modo Escuro / Modo Claro | ✅ | ✅ | Mesmos tokens e mesma chave `pta:theme` |
-| Assistir a uma transmissão | ✅ | ✅ | O player é a WebView do sistema |
+| Assistir a uma transmissão | ✅ | ✅ | O player é a WebView do sistema. (v0.5.3) No celular abre o **Remote Play** (`RemotePlayView.vue`), veja [remote-play.md](remote-play.md) |
+| Jogar a transmissão pelo toque ou por manete do celular | ➖ | ✅ | (v0.5.3) Controle virtual com opacidade ajustável, ou manete Bluetooth/USB; menu rápido com perfis de bitrate/latência |
 | Transmitir a tela | ✅ (Windows) | ❌ | Captura e codificador são do Windows (`stream/*_win.rs`), como já era em Linux/macOS |
 | Controles virtuais no sistema (ViGEmBus) | ✅ (Windows) | ❌ | O celular usa o backend simulado (`MockBackend`), como Linux/macOS. Os jogos rodam no PC |
 

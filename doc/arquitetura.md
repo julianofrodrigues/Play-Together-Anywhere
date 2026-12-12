@@ -208,8 +208,11 @@ O `Hub` recebe o backend de controle virtual (`gamepad::default_backend()`): ViG
 | `stream_viewer_rejoin` | `sid: number` | nada, ou erro em texto |
 | `stream_viewer_dismiss` | `sid: number` | nada |
 | `stream_clear_notice` | nenhum | nada |
+| `native_pad_forward` | `on: boolean` | nada. (v0.5.3) Liga a entrega da manete nativa do celular à interface durante o Remote Play. No Desktop não tem efeito |
 
-Evento `stream-changed`: payload `StreamSnapshot`, emitido a cada mudança (par conectou, amigo começou a assistir, transmissão acabou).
+Evento `stream-changed`: payload `StreamSnapshot`, emitido a cada mudança (par conectou, amigo começou a assistir, transmissão acabou). Desde a v0.5.3, cada `ViewerView` traz `maxBitrate` (limite pedido pelo Remote Play do celular, ou `null`).
+
+Evento `native-pad-input` (v0.5.3, só no celular e só com `native_pad_forward(true)`): payload `{ connected: boolean, packet: number[16] }`. Veja [remote-play.md](remote-play.md).
 
 Evento `peers-changed`: payload `PeersSnapshot`. Evento `friend-status`: payload `FriendStatus` (`phase`, `route`, `host`, `slot`, `message`, `answerCode`).
 

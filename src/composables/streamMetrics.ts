@@ -22,6 +22,12 @@ export interface StreamMetrics {
   height: number | null;
   /** Pacotes de vídeo perdidos desde a última leitura. */
   lostPackets: number;
+  /** (v0.5.3) Codec de vídeo recebido, por exemplo "H264" ou "H265". */
+  codec: string | null;
+  /** (v0.5.3) Decodificador usado pelo navegador (por exemplo "MediaCodec" ou "D3D11VideoDecoder"). */
+  decoder: string | null;
+  /** (v0.5.3) Decodificação por hardware (`powerEfficientDecoder`); `null` se o navegador não informa. */
+  hardwareDecoder: boolean | null;
 }
 
 /** O que guardamos de uma leitura para calcular a próxima (médias por intervalo). */
@@ -57,6 +63,13 @@ export function classifyRoute(local: Stat | undefined, remote: Stat | undefined)
   const la = (local.address ?? local.ip) as string | undefined;
   const ra = (remote.address ?? remote.ip) as string | undefined;
   return isPrivateAddress(la) && isPrivateAddress(ra) ? "lan" : "internet";
+}
+
+/** (v0.5.3) "video/H264" → "H264", pela estatística `codec` ligada ao vídeo recebido. */
+function codecName(video: Stat | undefined, byId: Map<string, Stat>): string | null {
+  const id = video?.codecId;
+  const mime = typeof id === "string" ? byId.get(id)?.mimeType : undefined;
+  return typeof mime === "string" && mime ? mime.replace(/^video\//i, "") : null;
 }
 
 /** Lê uma rodada de estatísticas. `prev` é a rodada anterior (ou null na primeira). */
@@ -109,6 +122,9 @@ export function readMetrics(stats: Iterable<Stat>, prev: StatsCursor | null): { 
     width: num(video?.frameWidth),
     height: num(video?.frameHeight),
     lostPackets: prev ? Math.max(0, cursor.packetsLost - prev.packetsLost) : 0,
+    codec: codecName(video, byId),
+    decoder: typeof video?.decoderImplementation === "string" && video.decoderImplementation ? video.decoderImplementation : null,
+    hardwareDecoder: typeof video?.powerEfficientDecoder === "boolean" ? video.powerEfficientDecoder : null,
   };
   return { metrics, cursor };
 }

@@ -1,5 +1,6 @@
 import { computed, readonly, ref } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { isMobile } from "./usePlatform";
 
 /**
@@ -83,8 +84,52 @@ export async function setOled(on: boolean): Promise<void> {
   if (available.value) await invoke(`${CMD}oled`, { on }).catch(() => {});
 }
 
+/**
+ * (v0.5.3) Quantas telas pediram paisagem. A tela de controle e o Remote Play trocam de lugar
+ * (uma fecha enquanto a outra abre), e o "solta a paisagem" de uma não pode desfazer o pedido da
+ * outra: só volta ao normal quando ninguém mais pede.
+ */
+let landscapeHolds = 0;
+
 export async function setLandscape(on: boolean): Promise<void> {
-  if (available.value) await invoke(`${CMD}landscape`, { on }).catch(() => {});
+  const before = landscapeHolds;
+  landscapeHolds = Math.max(0, landscapeHolds + (on ? 1 : -1));
+  if ((before === 0) === (landscapeHolds === 0)) return;
+  const want = landscapeHolds > 0;
+  // Espera o plugin ficar pronto (a primeira tela pode abrir antes). As chamadas seguem na ordem.
+  if (await watchNativePads()) await invoke(`${CMD}landscape`, { on: want }).catch(() => {});
+}
+
+/** (v0.5.3) Tela cheia do Remote Play: sem barras do sistema, por baixo do notch, tela ligada. */
+export async function setImmersive(on: boolean): Promise<void> {
+  if (await watchNativePads()) await invoke(`${CMD}immersive`, { on }).catch(() => {});
+}
+
+/** Mesmo nome de `NATIVE_PAD_EVENT` em src-tauri/src/native_pad.rs. */
+export const NATIVE_PAD_EVENT = "native-pad-input";
+
+export interface ForwardedPad {
+  connected: boolean;
+  packet: number[];
+}
+
+/**
+ * (v0.5.3) Durante o Remote Play, recebe cada pacote da manete física nativa para enviá-lo pelo
+ * canal da transmissão. Devolve a função que desliga. Sem o app nativo (Desktop) não faz nada.
+ */
+export async function forwardNativePad(onPad: (p: ForwardedPad) => void): Promise<() => void> {
+  if (!isMobile) return () => {};
+  let unlisten: (() => void) | undefined;
+  try {
+    unlisten = await listen<ForwardedPad>(NATIVE_PAD_EVENT, (e) => onPad(e.payload));
+    await invoke("native_pad_forward", { on: true });
+  } catch {
+    /* app sem o comando (versão antiga): o toque e a Gamepad API continuam funcionando */
+  }
+  return () => {
+    unlisten?.();
+    void invoke("native_pad_forward", { on: false }).catch(() => {});
+  };
 }
 
 /** Só a tela de controle aparece por cima da tela de bloqueio (Android). */

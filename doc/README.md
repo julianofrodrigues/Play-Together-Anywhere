@@ -1,6 +1,6 @@
 # Documentação
 
-Documentação técnica do Play Together Anywhere (versão atual: v0.5.2).
+Documentação técnica do Play Together Anywhere (versão atual: v0.5.3).
 
 | Documento | Conteúdo |
 | --- | --- |
@@ -10,6 +10,7 @@ Documentação técnica do Play Together Anywhere (versão atual: v0.5.2).
 | [identidade.md](identidade.md) | Como Nick#ID e as chaves são gerados, guardados, protegidos e usados para assinar |
 | [temas.md](temas.md) | Design tokens, os dois temas e como adicionar um novo |
 | [testes.md](testes.md) | Testes existentes, último resultado e o que não é coberto |
+| [remote-play.md](remote-play.md) | (v0.5.3) Remote Play no celular: receptor WebRTC, tela cheia, controle virtual com opacidade, manete física, menu rápido, perfis de bitrate/latência |
 | [controle-adaptativo.md](controle-adaptativo.md) | (v0.5.2) Manete física no celular, controle virtual, prioridade, Foreground Service, Modo OLED |
 | [mobile.md](mobile.md) | (v0.5.1) App Android/iOS: paridade com o Desktop, cofre no Keystore/Keychain, Deep Links, QR Code, build |
 | [historico.md](historico.md) | O que foi feito em cada versão, decisões e pendências |

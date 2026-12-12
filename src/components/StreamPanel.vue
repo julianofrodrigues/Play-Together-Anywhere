@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import type { StreamSnapshot, StreamViewer } from "../types";
 import ConnectionBadge from "./ConnectionBadge.vue";
+import { isMobile } from "../composables/usePlatform";
 
 const props = defineProps<{
   snapshot: StreamSnapshot | null;
@@ -81,6 +82,9 @@ const viewerText: Record<StreamViewer["phase"], string> = {
                 <ConnectionBadge :link="v.route" />
                 <span :class="`phase phase--${v.phase}`">{{ viewerText[v.phase] }}</span>
                 <span v-if="v.note">· {{ v.note }}</span>
+                <span v-if="v.maxBitrate" title="Perfil escolhido no Remote Play do celular. Vale para todos que assistem.">
+                  · pediu até {{ Math.round(v.maxBitrate / 1_000_000) }} Mbit/s
+                </span>
               </span>
             </div>
             <button v-if="v.phase === 'left'" class="btn btn--ghost" type="button" :disabled="busy" @click="emit('invite', v.linkId)">
@@ -137,11 +141,15 @@ const viewerText: Record<StreamViewer["phase"], string> = {
       <div class="panel__inner offer__inner">
         <p class="label">Transmissão de tela</p>
         <p id="offer-title" class="offer__name">{{ offer.peer }} quer transmitir para você</p>
-        <p class="hint">
+        <p v-if="isMobile" class="hint">
+          <ConnectionBadge :link="offer.route" /> Remote Play: o jogo abre em tela cheia, deitado. Jogue pelos botões da tela
+          ou por uma manete ligada ao celular.
+        </p>
+        <p v-else class="hint">
           <ConnectionBadge :link="offer.route" /> Abre em tela cheia. Suas manetes passam a controlar o jogo dele.
         </p>
         <div class="offer__actions">
-          <button class="btn" type="button" @click="emit('watch')">Assistir</button>
+          <button class="btn" type="button" @click="emit('watch')">{{ isMobile ? "🎮 Jogar no celular" : "Assistir" }}</button>
           <button class="btn btn--ghost" type="button" @click="emit('refuse', offer.sid)">Recusar</button>
         </div>
       </div>

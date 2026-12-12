@@ -79,6 +79,10 @@ coverage/
 release/
 out_*.txt
 *.tmp
+# (v0.5.3) Marcador e scripts de limpeza de sessões de desenvolvimento (as sobras antigas da
+# raiz foram apagadas na v0.5.3; isto evita que voltem ao repositório).
+cleanup-done.txt
+cleanup-*.ps1
 
 # ---------------------------------------------------------------------------
 # Editor e sistema operacional

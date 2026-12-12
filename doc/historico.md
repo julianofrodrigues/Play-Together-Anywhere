@@ -1,5 +1,23 @@
 # Histórico
 
+## v0.5.3: Remote Play no celular (jogos do PC direto no celular)
+
+Versão `0.5.3` em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. Protocolo de 16 bytes, convite e mensagens da sessão não mudaram. Detalhes em [remote-play.md](remote-play.md).
+
+- **Receptor no celular** (`useStreamReceiver.ts`): mesmo fluxo do player do PC, com o mesmo transmissor do Desktop (H.264 + Opus estéreo). Codecs preferidos na ordem HEVC → H.264 → resto, para a WebView usar o decodificador de hardware; buffer de recepção pelo perfil; som que começa mudo se a WebView bloquear e volta com um toque.
+- **Tela do Remote Play** (`RemotePlayView.vue`): vídeo em tela cheia, paisagem, áreas seguras. Sem manete, controle virtual Xbox (o mesmo da v0.5.2) por cima do vídeo com opacidade ajustável. Com manete, só a imagem e o indicador de latência, FPS e rede.
+- **Menu rápido** (`RemotePlayMenu.vue`): botão discreto na borda direita ou deslize da borda. Opacidade, perfil de bitrate/latência, som, tema e "Encerrar stream".
+- **Motor compartilhado (Rust), compatível nos dois sentidos:**
+  - `sender.rs`: o canal `input` aceita pedidos em texto (`{"type":"maxBitrate","bps":…}`), validados por `parse_control`. Antes o texto era ignorado, então PCs antigos continuam funcionando com celulares novos.
+  - `stream/mod.rs`: limite de taxa por amigo (`set_viewer_cap`), taxa efetiva = a menor entre a da rota e os limites (`effective_bitrate`). Sem pedidos, a taxa é exatamente a de antes. O painel do PC mostra "pediu até N Mbit/s".
+  - `native_pad.rs` / `lib.rs`: comando `native_pad_forward` e evento `native-pad-input`, para a manete nativa ir pelo canal da transmissão durante o Remote Play. No Desktop o comando não faz nada.
+- **Plugin `pta-controller`:** comando novo `immersive` (Android: sem barras, sob o notch, tela ligada; iOS: tela ligada). `setLandscape` passou a contar pedidos, para a troca entre a tela de controle e o Remote Play não soltar a paisagem.
+- **Desktop:** `StreamPlayer.vue` não mudou; o Remote Play só abre com `isMobile`. No `StreamPanel`, só o texto do aviso muda no celular ("🎮 Jogar no celular"), e no PC aparece o limite pedido por quem assiste.
+- **Decisão: todo comando vai pelo canal da transmissão.** Toque, manete nativa e Gamepad API usam o canal `input` (sem retransmissão), que no PC tem prioridade sobre a sessão da sala para o mesmo slot. Assim o celular não muda de P1-P4 e não há duas fontes brigando.
+- **Decisão: HEVC.** O receptor prefere H.265, mas o transmissor do PC continua em H.264 (Media Foundation), que todo celular decodifica por hardware. Um codificador H.265 no PC fica para uma etapa futura.
+- **Segurança (revisão antes do commit):** pedido de taxa só de amigos autorizados, validado e limitado (só baixa, nunca sobe acima da rota). Comandos novos só mexem num booleano e na janela do próprio app. O Remote Play não aparece por cima da tela de bloqueio. Nenhum segredo no repositório; `.gitignore` revisado. Removidas três sobras de desenvolvimento da raiz: `sender.rs` (na verdade um `Cargo.toml` antigo da v0.4.0), `cleanup-temp.ps1` e `cleanup-done.txt`. Nenhum código fazia referência a elas.
+- **Pendente:** compilar e testar em aparelhos (Android e iOS) e um teste de ponta a ponta PC → celular numa rede real.
+
 ## v0.5.2: controle adaptativo e execução com tela bloqueada (celular)
 
 Versão `0.5.2` em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. Protocolo de 16 bytes, convite e mensagens não mudaram. Detalhes em [controle-adaptativo.md](controle-adaptativo.md).

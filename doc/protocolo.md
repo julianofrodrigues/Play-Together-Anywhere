@@ -208,6 +208,28 @@ Canal de dados criado por quem transmite, **sem ordem e sem retransmissão** (`o
 - Mensagens com outro tamanho ou manete fora de 0 a 3 são ignoradas, sem ocupar slot.
 - Cada manete ocupa um slot do hub (`PairMethod::Friend`, `client_id` `stream-<24 hex da chave>-<N>`). Se o dono do PC desconectar essa manete no painel **Jogadores**, ela não volta até a próxima conexão.
 
+#### (v0.5.3) Pedidos em texto no canal `input`
+
+Além das mensagens binárias, quem assiste pode mandar **mensagens de texto** (JSON) curtas no mesmo canal. Hoje existe um pedido só, usado pelo perfil de bitrate/latência do Remote Play no celular:
+
+```json
+{ "type": "maxBitrate", "bps": 4000000 }
+{ "type": "maxBitrate", "bps": null }
+```
+
+| Regra | Onde |
+| --- | --- |
+| Texto acima de 256 bytes, JSON inválido, `type` desconhecido ou `bps` fora de `u32` é ignorado | `sender::parse_control` |
+| `bps` `null` ou `0` tira o limite | `sender::parse_control` |
+| O limite fica entre 1 e 50 Mbit/s | `MIN_VIEWER_BITRATE`, `MAX_VIEWER_BITRATE` |
+| Uma mudança por amigo a cada 500 ms (o celular reenvia o pedido a cada 3 s, então nada se perde) | `VIEWER_BITRATE_INTERVAL` |
+| Só vale para a conexão atual do amigo e some quando ele sai, cai ou é convidado de novo | `StreamService::set_viewer_cap` |
+| Taxa efetiva = a menor entre a da rota (20 Mbit/s LAN, 8 Mbit/s Internet) e os limites pedidos. Quem assiste **só consegue baixar**, nunca subir acima da rota | `stream::effective_bitrate` |
+
+O codificador é um só para todos os que assistem, então o pedido mais baixo vale para todos. O painel **Transmissão de tela** do PC mostra "pediu até N Mbit/s" ao lado de quem pediu.
+
+**Compatibilidade:** PCs até a v0.5.2 ignoram mensagens de texto nesse canal (só liam binário). Um celular v0.5.3 assistindo a um PC antigo continua funcionando, só sem o limite de taxa (o buffer do perfil continua valendo, porque é aplicado no próprio celular).
+
 ## Como alterar o protocolo
 
 1. Aumente `PROTOCOL_VERSION` em `protocol.rs` e `controller.js` se o layout mudar de forma incompatível. Dar significado a um bit que antes era ignorado é compatível: a v0.2.1 fez isso com o Home e o D-Input e manteve a versão `0x01`.

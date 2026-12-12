@@ -17,6 +17,7 @@ import StreamPlayer from "../components/StreamPlayer.vue";
 import StreamSetupDialog from "../components/StreamSetupDialog.vue";
 import { useStream } from "../composables/useStream";
 import ControllerView from "./ControllerView.vue";
+import RemotePlayView from "./RemotePlayView.vue";
 import { isMobile } from "../composables/usePlatform";
 import { useControllerSession } from "../composables/useControllerSession";
 
@@ -132,11 +133,20 @@ if (isMobile) {
     <JoinRequestCards :pending="peers.snapshot.value?.pending ?? []" @decide="peers.decide" />
 
     <StreamPlayer
-      v-if="viewer !== 'closed' && incoming && incoming.phase !== 'left'"
+      v-if="!isMobile && viewer !== 'closed' && incoming && incoming.phase !== 'left'"
       :key="playerKey"
       :incoming="incoming"
       :minimized="viewer === 'minimized'"
       @minimize="viewer = 'minimized'"
+      @left="viewer = 'closed'"
+    />
+
+    <!-- (v0.5.3) Celular: o jogo do PC em tela cheia, com controle virtual ou manete física. -->
+    <RemotePlayView
+      v-if="isMobile && viewer !== 'closed' && incoming && incoming.phase !== 'left'"
+      :key="`rp-${playerKey}`"
+      :incoming="incoming"
+      :slot="friend.status.value?.slot ?? null"
       @left="viewer = 'closed'"
     />
 

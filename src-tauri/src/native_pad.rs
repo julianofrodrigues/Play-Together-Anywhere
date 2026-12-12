@@ -14,9 +14,46 @@
 //!
 //! Fica compilado em todas as plataformas para os testes rodarem no Desktop; só o celular usa.
 
+//!
+//! (v0.5.3) **Remote Play:** enquanto o celular assiste à transmissão do PC, a manete precisa ir
+//! pelo canal "input" da transmissão (o mesmo do toque), que tem prioridade sobre a sessão da sala
+//! no PC. Esse canal mora na WebView, então, só durante o Remote Play (`native_pad_forward(true)`),
+//! cada pacote da manete também é entregue à interface pelo evento `native-pad-input`. A sessão da
+//! sala continua recebendo os pacotes como antes (se a WebView pausar, ela assume sozinha).
+
 #![cfg_attr(not(mobile), allow(dead_code))]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Serialize;
+
 use crate::protocol::{buttons, InputPacket, PadState, FLAG_PHYSICAL_GAMEPAD, PACKET_LEN};
+
+/// Mesmo nome de `NATIVE_PAD_EVENT` em src/composables/useNativePad.ts.
+pub const NATIVE_PAD_EVENT: &str = "native-pad-input";
+
+static FORWARD_TO_UI: AtomicBool = AtomicBool::new(false);
+
+/// Pacote da manete física entregue à interface durante o Remote Play.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ForwardedPad {
+    pub connected: bool,
+    /// Pacote de 16 bytes de `protocol.rs`.
+    pub packet: Vec<u8>,
+}
+
+/// A interface pediu os pacotes da manete (Remote Play aberto).
+pub fn forward_enabled() -> bool {
+    FORWARD_TO_UI.load(Ordering::Acquire)
+}
+
+/// (v0.5.3) Liga ou desliga a entrega da manete física à interface. No Desktop não tem efeito
+/// (não há manete nativa), mas o comando existe para a interface ser a mesma.
+#[tauri::command]
+pub fn native_pad_forward(on: bool) {
+    FORWARD_TO_UI.store(on, Ordering::Release);
+}
 
 /// Mesma zona morta de `src/composables/friendPacket.ts`.
 pub const STICK_DEADZONE: f32 = 0.15;
@@ -136,6 +173,23 @@ mod tests {
         assert_eq!(s.lx, 32767, "fim de curso continua no máximo");
         let s = to_state(&RawPad { lx: 0.16, ..pad() });
         assert!(s.lx > 0 && s.lx < 1000, "logo após a zona morta começa perto de zero: {}", s.lx);
+    }
+
+    /// (v0.5.3) Remote Play: a entrega à interface só liga quando pedida, e o formato do evento é
+    /// o que src/composables/useNativePad.ts espera (`connected` + `packet` com 16 números).
+    #[test]
+    fn forwarding_to_the_ui_is_opt_in_and_serializes_as_expected() {
+        assert!(!forward_enabled(), "desligado por padrão");
+        native_pad_forward(true);
+        assert!(forward_enabled());
+        native_pad_forward(false);
+        assert!(!forward_enabled());
+
+        let packet = to_packet(&RawPad { buttons: buttons::A, ..pad() }, 3).to_vec();
+        let json = serde_json::to_value(ForwardedPad { connected: true, packet: packet.clone() }).unwrap();
+        assert_eq!(json["connected"], true);
+        assert_eq!(json["packet"].as_array().map(Vec::len), Some(PACKET_LEN));
+        assert_eq!(json["packet"][0], packet[0]);
     }
 
     #[test]

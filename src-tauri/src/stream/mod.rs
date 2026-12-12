@@ -34,6 +34,7 @@ mod wgc_win;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::State;
@@ -51,6 +52,21 @@ use sender::{InputRouter, ViewerConn, ViewerEvent};
 pub const MAX_SDP: usize = 64 * 1024;
 /// Limite de amigos assistindo ao mesmo tempo (o upload cresce com cada um).
 pub const MAX_VIEWERS: usize = 8;
+/// (v0.5.3) Faixa aceita para o limite de taxa pedido por quem assiste (perfil do Remote Play).
+pub const MIN_VIEWER_BITRATE: u32 = 1_000_000;
+pub const MAX_VIEWER_BITRATE: u32 = 50_000_000;
+/// (v0.5.3) Intervalo mínimo entre duas mudanças de limite do mesmo amigo (o celular reenvia o
+/// pedido de tempos em tempos, então um pedido descartado aqui chega de novo logo depois).
+pub const VIEWER_BITRATE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// (v0.5.3) Taxa de vídeo efetiva: a da rota (`base`) ou o menor limite pedido por quem assiste.
+/// O codificador é um só para todos, então o pedido mais baixo vale para todos. Nunca sobe acima
+/// da taxa da rota (quem assiste não consegue aumentar a taxa, só baixar).
+pub fn effective_bitrate(base: u32, caps: impl IntoIterator<Item = u32>) -> u32 {
+    caps.into_iter()
+        .map(|c| c.clamp(MIN_VIEWER_BITRATE, MAX_VIEWER_BITRATE))
+        .fold(base, u32::min)
+}
 
 #[cfg(windows)]
 pub(crate) fn com_init() {
@@ -154,6 +170,8 @@ pub struct ViewerView {
     pub route: LinkKind,
     pub phase: ViewerPhase,
     pub note: Option<String>,
+    /// (v0.5.3) Limite de taxa pedido por este amigo (perfil do Remote Play), em bit/s.
+    pub max_bitrate: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -246,12 +264,23 @@ struct Viewer {
     /// Muda a cada conexão nova; eventos de conexões antigas são ignorados.
     gen: u64,
     note: Option<String>,
+    /// (v0.5.3) Limite de taxa pedido por este amigo e quando ele mudou pela última vez.
+    cap: Option<u32>,
+    cap_at: Option<Instant>,
+}
+
+impl Viewer {
+    fn invited(gen: u64) -> Self {
+        Self { phase: ViewerPhase::Invited, conn: None, gen, note: None, cap: None, cap_at: None }
+    }
 }
 
 struct Broadcast {
     sid: u32,
     source: String,
     media: Arc<MediaPipeline>,
+    /// (v0.5.3) Taxa da rota (LAN ou Internet), antes dos limites pedidos por quem assiste.
+    base_bitrate: u32,
     viewers: BTreeMap<u64, Viewer>,
     phase: SendPhase,
     encoder: Option<(String, bool, u32, u32)>,
@@ -261,6 +290,17 @@ struct Broadcast {
     /// este PC caiu. Quando o mesmo amigo volta a se conectar, recebe a oferta de novo sozinho,
     /// sem ninguém precisar parar e transmitir outra vez.
     away: BTreeSet<String>,
+}
+
+impl Broadcast {
+    /// (v0.5.3) Reaplica a taxa de vídeo depois de mudar a rota ou o limite de alguém.
+    fn apply_bitrate(&self) {
+        let caps = self.viewers.values().filter(|v| v.phase != ViewerPhase::Left).filter_map(|v| v.cap);
+        let bps = effective_bitrate(self.base_bitrate, caps);
+        if self.media.video_bitrate() != bps {
+            self.media.set_video_bitrate(bps);
+        }
+    }
 }
 
 struct Incoming {
@@ -389,7 +429,7 @@ impl StreamService {
                     .iter()
                     .filter_map(|(id, v)| {
                         let (peer, route) = peer_of(id)?;
-                        Some(ViewerView { link_id: *id, peer, route, phase: v.phase, note: v.note.clone() })
+                        Some(ViewerView { link_id: *id, peer, route, phase: v.phase, note: v.note.clone(), max_bitrate: v.cap })
                     })
                     .collect(),
             }),
@@ -465,6 +505,8 @@ impl StreamService {
                 if v.phase != ViewerPhase::Left {
                     b.away.insert(link.peer.public_key.clone());
                 }
+                // (v0.5.3) O limite de taxa dele deixa de valer.
+                b.apply_bitrate();
                 Some(v)
             });
             viewer.and_then(|v| v.conn)
@@ -532,6 +574,7 @@ impl StreamService {
             st.broadcast = Some(Broadcast {
                 sid,
                 source: label,
+                base_bitrate: media.video_bitrate(),
                 media: media.clone(),
                 viewers: BTreeMap::new(),
                 phase: SendPhase::Preparing,
@@ -589,15 +632,14 @@ impl StreamService {
             let b = st.broadcast.as_mut().filter(|b| b.sid == sid).ok_or("A transmissão terminou.")?;
             let gen = b.next_gen;
             b.next_gen += 1;
-            let old = b
-                .viewers
-                .insert(link_id, Viewer { phase: ViewerPhase::Invited, conn: None, gen, note: None })
-                .and_then(|v| v.conn);
+            let old = b.viewers.insert(link_id, Viewer::invited(gen)).and_then(|v| v.conn);
             // Com alguém pela Internet, a taxa cai para a da Internet (vale para todos).
             let internet = SendParams::for_route(LinkKind::Internet).video_bitrate;
-            if route == LinkKind::Internet && b.media.video_bitrate() > internet {
-                b.media.set_video_bitrate(internet);
+            if route == LinkKind::Internet && b.base_bitrate > internet {
+                b.base_bitrate = internet;
             }
+            // (v0.5.3) Conexão nova começa sem limite (o celular manda o dele de novo ao conectar).
+            b.apply_bitrate();
             (b.media.clone(), peer, route, hub_conn, gen, old)
         };
         stop_later(old.into_iter().collect());
@@ -641,15 +683,45 @@ impl StreamService {
 
     fn set_viewer(&self, sid: u32, link_id: u64, gen: u64, phase: ViewerPhase, note: Option<String>) -> Option<Arc<ViewerConn>> {
         self.mutate(|st| {
-            let v = st.broadcast.as_mut().filter(|b| b.sid == sid)?.viewers.get_mut(&link_id).filter(|v| v.gen == gen)?;
+            let b = st.broadcast.as_mut().filter(|b| b.sid == sid)?;
+            let v = b.viewers.get_mut(&link_id).filter(|v| v.gen == gen)?;
             v.phase = phase;
             v.note = note;
-            if phase == ViewerPhase::Left {
+            let stale = if phase == ViewerPhase::Left {
+                // (v0.5.3) Quem saiu não limita mais a taxa dos outros.
+                v.cap = None;
                 v.conn.take()
             } else {
                 None
-            }
+            };
+            b.apply_bitrate();
+            stale
         })
+    }
+
+    /// (v0.5.3) Quem assiste pediu um limite de taxa (perfil do Remote Play). Só vale para a
+    /// conexão atual dele, dentro da faixa aceita e no máximo a cada `VIEWER_BITRATE_INTERVAL`.
+    fn set_viewer_cap(&self, sid: u32, link_id: u64, gen: u64, cap: Option<u32>) {
+        let cap = cap.map(|c| c.clamp(MIN_VIEWER_BITRATE, MAX_VIEWER_BITRATE));
+        let changed = {
+            let mut st = self.lock();
+            let Some(b) = st.broadcast.as_mut().filter(|b| b.sid == sid) else { return };
+            let Some(v) = b.viewers.get_mut(&link_id).filter(|v| v.gen == gen && v.phase != ViewerPhase::Left) else {
+                return;
+            };
+            let now = Instant::now();
+            if v.cap == cap || v.cap_at.is_some_and(|t| now.duration_since(t) < VIEWER_BITRATE_INTERVAL) {
+                false
+            } else {
+                v.cap = cap;
+                v.cap_at = Some(now);
+                b.apply_bitrate();
+                true
+            }
+        };
+        if changed {
+            self.publish();
+        }
     }
 
     fn on_viewer_event(&self, sid: u32, link_id: u64, gen: u64, ev: ViewerEvent) {
@@ -670,6 +742,10 @@ impl StreamService {
                 } else {
                     None
                 }
+            }
+            ViewerEvent::MaxBitrate(cap) => {
+                self.set_viewer_cap(sid, link_id, gen, cap);
+                None
             }
         };
         stop_later(stale.into_iter().collect());
@@ -699,10 +775,14 @@ impl StreamService {
     /// O amigo saiu ou recusou. A transmissão continua para os outros.
     fn on_leave(&self, link_id: u64, sid: u32, reason: String) {
         let stale = self.mutate(|st| {
-            let v = st.broadcast.as_mut().filter(|b| b.sid == sid)?.viewers.get_mut(&link_id)?;
+            let b = st.broadcast.as_mut().filter(|b| b.sid == sid)?;
+            let v = b.viewers.get_mut(&link_id)?;
             v.phase = ViewerPhase::Left;
             v.note = (!reason.is_empty()).then_some(reason);
-            v.conn.take()
+            v.cap = None;
+            let conn = v.conn.take();
+            b.apply_bitrate();
+            conn
         });
         stop_later(stale.into_iter().collect());
     }

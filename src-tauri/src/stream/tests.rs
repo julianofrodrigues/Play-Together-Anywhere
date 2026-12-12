@@ -164,6 +164,54 @@ fn watching_resumes_by_itself_after_the_link_drops_and_returns() {
     assert!(!svc.snapshot().incoming.unwrap().rejoin);
 }
 
+/// (v0.5.3) Perfil do Remote Play: quem assiste pode baixar a taxa de vídeo (vale para todos,
+/// porque o codificador é um só), nunca subir acima da rota. O limite some quando ele sai.
+#[test]
+fn viewer_bitrate_caps_lower_the_shared_rate_and_go_away_when_they_leave() {
+    assert_eq!(effective_bitrate(20_000_000, []), 20_000_000);
+    assert_eq!(effective_bitrate(20_000_000, [10_000_000, 4_000_000]), 4_000_000, "o menor pedido vale");
+    assert_eq!(effective_bitrate(8_000_000, [30_000_000]), 8_000_000, "não sobe acima da taxa da rota");
+    assert_eq!(effective_bitrate(20_000_000, [1]), MIN_VIEWER_BITRATE, "pedido absurdo é limitado");
+
+    let svc = service();
+    let media = MediaPipeline::new(SendParams::for_route(LinkKind::Lan));
+    let base = media.video_bitrate();
+    {
+        let mut st = svc.lock();
+        let viewers = BTreeMap::from([(1, Viewer::invited(1)), (2, Viewer::invited(2))]);
+        st.broadcast = Some(Broadcast {
+            sid: 9,
+            source: "Tela inteira".into(),
+            base_bitrate: base,
+            media: media.clone(),
+            viewers,
+            phase: SendPhase::Live,
+            encoder: None,
+            warning: None,
+            next_gen: 3,
+            away: BTreeSet::new(),
+        });
+    }
+    svc.set_viewer_cap(9, 1, 1, Some(4_000_000));
+    assert_eq!(media.video_bitrate(), 4_000_000);
+    // Conexão antiga (outra geração) ou outra transmissão: ignorado.
+    svc.set_viewer_cap(9, 2, 99, Some(1_000_000));
+    svc.set_viewer_cap(8, 2, 2, Some(1_000_000));
+    assert_eq!(media.video_bitrate(), 4_000_000);
+    // Mudança rápida demais do mesmo amigo: ignorada (o celular reenvia o pedido depois).
+    svc.set_viewer_cap(9, 1, 1, None);
+    assert_eq!(media.video_bitrate(), 4_000_000);
+    // Outro amigo pede menos: vale para todos. Quando ele sai, volta ao limite do primeiro.
+    svc.set_viewer_cap(9, 2, 2, Some(2_000_000));
+    assert_eq!(media.video_bitrate(), 2_000_000);
+    svc.set_viewer(9, 2, 2, ViewerPhase::Left, None);
+    assert_eq!(media.video_bitrate(), 4_000_000);
+    // Passado o intervalo, o primeiro tira o limite: volta à taxa da rota.
+    std::thread::sleep(VIEWER_BITRATE_INTERVAL + Duration::from_millis(50));
+    svc.set_viewer_cap(9, 1, 1, None);
+    assert_eq!(media.video_bitrate(), base);
+}
+
 #[test]
 fn dismiss_only_removes_a_stream_we_already_left() {
     let svc = service();
