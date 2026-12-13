@@ -119,6 +119,7 @@ Cada celular escolhe o tipo de controle virtual do seu slot:
 - **Troca de slots:** o modo pertence ao celular. Se o novo ocupante de um slot usa outro modo, o slot troca o tipo do controle.
 - O estado no Hub é sempre no layout do XInput. `gamepad::to_ds4` faz a conversão no envio ao DS4 (tabela em [protocolo.md](protocolo.md#conversão-para-o-dualshock-4-modo-d-input)).
 - `xinputIndex` só existe no modo XInput. O DS4 não tem índice XInput.
+- (v0.5.5) Com as 4 posições do XInput ocupadas, um slot em modo XInput recebe um DS4. Veja [Limite de 4 controles XInput](#limite-de-4-controles-xinput-v055).
 
 ## Manete física: normalização (v0.2.1)
 
@@ -306,6 +307,22 @@ O painel também mostra ao vivo quais botões da tela estão sendo acionados ("A
 
 - No Windows, a conexão com o driver é feita na primeira criação de controle e reutilizada. Se o driver não existir, a próxima criação tenta de novo, então instalar o driver com o app aberto funciona.
 - O índice XInput (`xinputIndex`) vem do driver e pode diferir de P1 a P4.
+
+### Limite de 4 controles XInput (v0.5.5)
+
+O Windows tem 4 posições XInput para o sistema inteiro. Manetes físicas, os controles virtuais deste app e os de outros programas (Steam, DS4Windows) dividem essas 4 posições. Um Xbox 360 virtual criado sem posição existe, mas jogos XInput não o enxergam.
+
+| Situação no PC, conferida **antes** de criar o Xbox 360 | O que o slot recebe |
+| --- | --- |
+| Alguma das 4 posições XInput está livre | Xbox 360, como antes |
+| As 4 posições ocupadas (`PadBackend::xinput_full`, que chama `XInputGetState` de 0 a 3), mas o Xbox 360 criado ganhou posição (outra acabou de liberar) | Xbox 360, como antes |
+| As 4 posições ocupadas e o Xbox 360 criado ficou sem posição | DualShock 4 virtual, com o aviso `padNote` no card do jogador. O Xbox 360 invisível é desconectado |
+
+- A conferência é feita antes de criar o controle. Depois, as 4 posições ocupadas incluiriam o próprio controle novo, e num ViGEmBus antigo que não informa a posição (`xinput_index` sempre vazio) o 4º controle, visível para o jogo, viraria DS4 por engano.
+- Com o XInput cheio antes, `Hub::xinput_index_of` consulta a posição de novo até `XINPUT_INDEX_RETRIES` (5) vezes, a cada 20 ms. Sem o XInput cheio, não há espera.
+- O `mode` do aparelho continua o que ele pediu (XInput). `pad_kind` do slot também, então o slot não é recriado a cada pacote. Uma troca de modo ou de slot chama `ensure_pad` de novo e tenta o XInput outra vez.
+- O jogador não recebe aviso no aparelho dele; o aviso aparece só no painel de quem transmite.
+- Jogos só XInput continuam limitados a 4 controles. O DS4 funciona em jogos com suporte a PlayStation (DirectInput, SDL, Steam Input).
 - `XboxPad` e `Ds4Pad` implementam `Send` manualmente (`unsafe`). Os handles do Windows podem trocar de thread, e todo acesso passa pelo mutex do Hub.
 - O `MockBackend` registra o tipo de cada controle criado e se ele ainda está plugado. É isso que os testes de troca de modo verificam.
 

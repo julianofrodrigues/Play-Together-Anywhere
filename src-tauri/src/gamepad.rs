@@ -58,7 +58,16 @@ pub trait VirtualPad: Send {
 pub trait PadBackend: Send + Sync {
     fn kind(&self) -> BackendKind;
     fn create(&self, kind: PadKind) -> Result<Box<dyn VirtualPad>, String>;
+    /// (v0.5.5) `true` quando as 4 posições do XInput do Windows (`XUSER_MAX_COUNT`) estão
+    /// ocupadas, contando manetes físicas, controles virtuais deste app e de outros programas.
+    /// Um Xbox 360 virtual criado nesse estado existe, mas jogos XInput não o enxergam.
+    fn xinput_full(&self) -> bool {
+        false
+    }
 }
+
+/// (v0.5.5) Aviso mostrado no slot que entrou como DualShock 4 porque o XInput estava cheio.
+pub const XINPUT_FULL_NOTE: &str = "O Windows só aceita 4 controles XInput e todos já estão em uso (manetes do PC contam). Este jogador entrou como DualShock 4 (D-Input). Jogos que só leem XInput não o enxergam; Steam e jogos com suporte a PlayStation, sim.";
 
 /// Backend padrão para o sistema atual.
 pub fn default_backend() -> Arc<dyn PadBackend> {
@@ -189,6 +198,10 @@ pub struct MockPadHandle {
     pub plugged: Arc<AtomicBool>,
     /// Quantas vezes o estado foi enviado ao controle.
     pub updates: Arc<AtomicUsize>,
+    /// (v0.5.5) Posição XInput simulada (só com `MockBackend::xinput_limit`).
+    pub xinput_index: Option<u32>,
+    /// (v0.5.5) Não informa a posição ao hub (veja `MockBackend::hide_xinput_index`).
+    pub hide_index: bool,
 }
 
 #[cfg_attr(all(windows, not(test)), allow(dead_code))]
@@ -213,10 +226,27 @@ impl MockPadHandle {
 #[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub struct MockBackend {
     pub pads: Arc<Mutex<Vec<MockPadHandle>>>,
+    /// (v0.5.5) Simula o limite do XInput do Windows: com `Some(n)`, cada Xbox 360 criado
+    /// recebe a menor posição livre abaixo de `n` (ou nenhuma, se todas estão ocupadas).
+    /// `Some(3)` simula um PC com uma manete física. `None` (padrão) mantém o comportamento
+    /// antigo: nenhuma posição e XInput nunca cheio.
+    pub xinput_limit: Option<usize>,
+    /// (v0.5.5) Simula um ViGEmBus antigo, que não informa a posição XInput do controle
+    /// (`xinput_index` sempre `None`), embora a posição exista e conte como ocupada.
+    pub hide_xinput_index: bool,
 }
 
 #[cfg_attr(all(windows, not(test)), allow(dead_code))]
 impl MockBackend {
+    pub fn with_xinput_limit(limit: usize) -> Self {
+        Self { xinput_limit: Some(limit), ..Default::default() }
+    }
+
+    /// Posições XInput em uso pelos controles simulados ainda plugados.
+    fn used_xinput(&self) -> Vec<u32> {
+        self.plugged().iter().filter_map(|h| h.xinput_index).collect()
+    }
+
     pub fn handles(&self) -> Vec<MockPadHandle> {
         self.pads.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -235,14 +265,27 @@ impl PadBackend for MockBackend {
     }
 
     fn create(&self, kind: PadKind) -> Result<Box<dyn VirtualPad>, String> {
+        let xinput_index = match (kind, self.xinput_limit) {
+            (PadKind::Xinput, Some(limit)) => {
+                let used = self.used_xinput();
+                (0..limit as u32).find(|i| !used.contains(i))
+            }
+            _ => None,
+        };
         let handle = MockPadHandle {
             kind,
             state: Arc::new(Mutex::new(PadState::default())),
             plugged: Arc::new(AtomicBool::new(true)),
             updates: Arc::new(AtomicUsize::new(0)),
+            xinput_index,
+            hide_index: self.hide_xinput_index,
         };
         self.pads.lock().unwrap_or_else(|p| p.into_inner()).push(handle.clone());
         Ok(Box::new(MockPad(handle)))
+    }
+
+    fn xinput_full(&self) -> bool {
+        self.xinput_limit.is_some_and(|limit| self.used_xinput().len() >= limit)
     }
 }
 
@@ -254,7 +297,7 @@ impl VirtualPad for MockPad {
     }
 
     fn xinput_index(&mut self) -> Option<u32> {
-        None
+        self.0.xinput_index.filter(|_| !self.0.hide_index)
     }
 }
 
@@ -316,6 +359,18 @@ mod vigem {
     impl PadBackend for VigemBackend {
         fn kind(&self) -> BackendKind {
             BackendKind::Vigem
+        }
+
+        /// (v0.5.5) Pergunta ao próprio XInput: as 4 posições respondem como conectadas?
+        /// Conta tudo o que o jogo vê (manetes físicas, ViGEm, Steam), não só os deste app.
+        fn xinput_full(&self) -> bool {
+            use windows::Win32::Foundation::ERROR_SUCCESS;
+            use windows::Win32::UI::Input::XboxController::{XInputGetState, XINPUT_STATE, XUSER_MAX_COUNT};
+            (0..XUSER_MAX_COUNT).all(|i| {
+                let mut state = XINPUT_STATE::default();
+                // SAFETY: `state` é um XINPUT_STATE válido e vivo durante a chamada.
+                unsafe { XInputGetState(i, &mut state) == ERROR_SUCCESS.0 }
+            })
         }
 
         fn create(&self, kind: PadKind) -> Result<Box<dyn VirtualPad>, String> {

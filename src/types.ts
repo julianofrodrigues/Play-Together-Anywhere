@@ -45,6 +45,11 @@ export interface ControllerDevice {
   virtualPad: boolean;
   padError: string | null;
   xinputIndex: number | null;
+  /**
+   * (v0.5.5) Aviso sobre o controle virtual do slot. Hoje: o XInput do Windows estava cheio
+   * (4 posições) e o jogador entrou como DualShock 4. Opcional: versões antigas não mandam.
+   */
+  padNote?: string | null;
   /** (v0.5.4) Os comandos deste celular vão para a transmissão que este aparelho assiste. */
   relayed?: boolean;
 }

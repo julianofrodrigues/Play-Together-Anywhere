@@ -22,7 +22,24 @@ cd src-tauri
 cargo test stream::tests::end_to_end -- --ignored --nocapture
 ```
 
-## Último resultado verificado (v0.5.4)
+## Último resultado verificado (v0.5.5, em desenvolvimento)
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test --lib` (Windows) | 156 testes: **155 passaram**, 1 ignorado (ponta a ponta). Antes: 150 passavam. Os 5 novos estão abaixo. Sem avisos de compilação |
+| `npx vue-tsc --noEmit` | Sem erros |
+
+| Teste novo | O que garante |
+| --- | --- |
+| `controllers::tests::fourth_player_becomes_ds4_when_xinput_is_full` | **Reprodução do "4º jogador só assiste":** com 3 posições XInput livres (PC com uma manete física), o 4º slot recebe um DS4 com aviso, mantém o modo pedido e recebe os comandos |
+| `controllers::tests::four_players_stay_xinput_when_there_is_room` | Sem o XInput cheio, os 4 slots continuam Xbox 360 e sem aviso (nada muda para quem já funcionava) |
+| `controllers::tests::ds4_fallback_retries_xinput_after_a_slot_frees_up` | Quando uma posição libera, mover o jogador tenta o XInput de novo e o aviso some |
+| `controllers::tests::old_driver_without_index_never_demotes_a_visible_pad` | Com um ViGEmBus que não informa a posição, 4 jogadores em 4 posições continuam Xbox 360 (a decisão usa o XInput cheio antes de criar) |
+| `stream::sender::tests::four_viewers_of_different_origins_all_get_to_play` | 4 amigos (3 na sala, 1 só pela transmissão, LAN e Internet) recebem slot e comandos: a lógica de slots não era a causa |
+
+Não coberto: o limite real do XInput com o ViGEmBus e uma manete física (os testes usam o `MockBackend` com `xinput_limit`). Para conferir no PC que transmite: com 4 jogadores de fora e a manete do PC ligada, o card do 4º mostra "D-Input (PS4)" e o aviso, e o jogo (com suporte a controle de PlayStation) passa a responder a ele.
+
+## Resultado da v0.5.4 (referência)
 
 | Verificação | Resultado |
 | --- | --- |

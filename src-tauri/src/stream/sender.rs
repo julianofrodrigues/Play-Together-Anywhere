@@ -492,6 +492,45 @@ mod tests {
     }
 
     #[test]
+    fn four_viewers_of_different_origins_all_get_to_play() {
+        let backend = Arc::new(MockBackend::default());
+        let hub = Arc::new(Hub::new(backend.clone()));
+        let room = |id: &str, name: &str| {
+            let (tx, rx) = unbounded_channel();
+            let j = hub
+                .join(
+                    JoinRequest {
+                        credential: Credential::Approved,
+                        client_id: id.into(),
+                        name: name.into(),
+                        mode: PadKind::Xinput,
+                        link: LinkKind::Lan,
+                    },
+                    tx,
+                )
+                .unwrap();
+            (j.conn_id, rx)
+        };
+        let (a, _ra) = room("peer-a", "Ana#1111");
+        let (b, _rb) = room("peer-b", "Beto#2222");
+        let (c, _rc) = room("peer-c", "Cris#3333");
+        let ra = InputRouter::new(hub.clone(), "Ana#1111", &"a".repeat(64), LinkKind::Lan, Some(a));
+        let rb = InputRouter::new(hub.clone(), "Beto#2222", &"b".repeat(64), LinkKind::Internet, Some(b));
+        let rc = InputRouter::new(hub.clone(), "Cris#3333", &"c".repeat(64), LinkKind::Lan, Some(c));
+        // O quarto assiste sem estar na sala (sem slot próprio ainda).
+        let rd = InputRouter::new(hub.clone(), "Duda#4444", &"d".repeat(64), LinkKind::Internet, None);
+        ra.apply(&packet(0, buttons::A));
+        rb.apply(&packet(0, buttons::B));
+        rc.apply(&packet(0, buttons::X));
+        rd.apply(&packet(0, buttons::Y));
+        let mut got: Vec<u16> = backend.plugged().iter().map(|h| h.state().buttons).collect();
+        got.sort();
+        let mut want = vec![buttons::A, buttons::B, buttons::X, buttons::Y];
+        want.sort();
+        assert_eq!(got, want);
+    }
+
+    #[test]
     fn slot_names_keep_the_suffix_even_with_long_nicks() {
         assert_eq!(pad_name("Ana#4821", " (2)"), "Ana#4821 (2)");
         let long = pad_name(&format!("{}#1234", "x".repeat(20)), " 📱3");

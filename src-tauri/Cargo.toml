@@ -58,7 +58,8 @@ tauri-plugin-pta-controller = { path = "plugins/pta-controller" }
 # "unstable_ds4" libera o envio de estado ao DualShock 4 virtual (modo D-Input).
 vigem-client = { version = "0.1", features = ["unstable_ds4"] }
 # Captura de janela (v0.4.0): Windows Graphics Capture (WinRT) e lista de janelas.
-windows = { version = "0.61", features = ["Foundation", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT", "Win32_System_WinRT_Graphics_Capture", "Win32_System_WinRT_Direct3D11", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel"] }
+windows = { version = "0.61", features = ["Foundation", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT", "Win32_System_WinRT_Graphics_Capture", "Win32_System_WinRT_Direct3D11", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_UI_Input_XboxController"] }
+# (v0.5.5) "Win32_UI_Input_XboxController": XInputGetState, para saber se as 4 posições do XInput estão cheias (gamepad.rs).
 
 [profile.release]
 # (v0.4.3) "unwind" em vez de "abort": um panic numa thread (codificador, captura, áudio) é capturado e

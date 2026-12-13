@@ -36,10 +36,14 @@ use serde::Serialize;
 use tauri::State;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::gamepad::{BackendKind, PadBackend, PadKind, VirtualPad};
+use crate::gamepad::{BackendKind, PadBackend, PadKind, VirtualPad, XINPUT_FULL_NOTE};
 use crate::protocol::{InputPacket, PadState, PACKET_LEN};
 
 pub const MAX_SLOTS: usize = 4;
+/// (v0.5.5) Novas consultas da posição XInput antes de concluir que o XInput está cheio
+/// (no máximo 5 × 20 ms, e só quando as 4 posições já respondem como ocupadas).
+const XINPUT_INDEX_RETRIES: u32 = 5;
+const XINPUT_INDEX_RETRY_DELAY: Duration = Duration::from_millis(20);
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
 pub const MODE_SWITCH_COOLDOWN: Duration = Duration::from_secs(1);
 /// (v0.4.4) Depois do último pacote pela transmissão, por quanto tempo a sessão da sala
@@ -180,6 +184,8 @@ struct Slot {
     pad_kind: Option<PadKind>,
     pad_error: Option<String>,
     xinput_index: Option<u32>,
+    /// (v0.5.5) Aviso sobre o controle virtual (ex.: entrou como DS4 porque o XInput estava cheio).
+    pad_note: Option<String>,
 }
 
 struct ResumeRecord {
@@ -238,6 +244,8 @@ pub struct DeviceView {
     pub virtual_pad: bool,
     pub pad_error: Option<String>,
     pub xinput_index: Option<u32>,
+    /// (v0.5.5) Aviso sobre o controle virtual do slot (veja `gamepad::XINPUT_FULL_NOTE`).
+    pub pad_note: Option<String>,
     /// (v0.5.4) Os comandos deste aparelho vão para a transmissão que este PC assiste.
     pub relayed: bool,
 }
@@ -373,6 +381,7 @@ impl Hub {
         slot.pad_kind = None;
         slot.pad_error = None;
         slot.xinput_index = None;
+        slot.pad_note = None;
     }
 
     /// Controle virtual do slot conforme o repasse: sem controle local se o aparelho é repassado.
@@ -423,6 +432,7 @@ impl Hub {
                     virtual_pad: s.pad.is_some(),
                     pad_error: s.pad_error.clone(),
                     xinput_index: s.xinput_index,
+                    pad_note: s.pad_note.clone(),
                     relayed: st.relaying && relayable(d.method),
                 }),
             })
@@ -483,10 +493,32 @@ impl Hub {
         if let Some(mut old) = slot.pad.take() {
             let _ = old.update(&PadState::default());
         }
+        // `pad_kind` guarda o tipo PEDIDO: com o XInput cheio o slot pode ficar com um DS4
+        // (abaixo), e a próxima troca de modo ou de slot tenta o XInput de novo.
         slot.pad_kind = Some(kind);
+        slot.pad_note = None;
+        // (v0.5.5) Cheio ANTES de criar: o controle novo não tem como ganhar posição. Conferir
+        // só depois não basta: com 4 posições ocupadas (o novo entre elas) e um driver antigo
+        // que não informa a posição, um controle que o jogo vê viraria DS4 por engano.
+        let xinput_was_full = kind == PadKind::Xinput && self.backend.xinput_full();
         match self.backend.create(kind) {
             Ok(mut pad) => {
-                slot.xinput_index = pad.xinput_index();
+                let index = self.xinput_index_of(pad.as_mut(), kind, xinput_was_full);
+                if xinput_was_full && index.is_none() {
+                    // (v0.5.5) O Windows só tem 4 posições XInput. O 5º Xbox 360 (ex.: 4 amigos
+                    // + a manete física de quem transmite) existe, mas o jogo não o vê: o
+                    // jogador "só assiste". Um DualShock 4 não usa essas posições.
+                    if let Ok(ds4) = self.backend.create(PadKind::Dinput) {
+                        drop(pad); // desconecta o Xbox 360 invisível
+                        slot.pad = Some(ds4);
+                        slot.pad_error = None;
+                        slot.xinput_index = None;
+                        slot.pad_note = Some(XINPUT_FULL_NOTE.to_owned());
+                        return;
+                    }
+                    slot.pad_note = Some(XINPUT_FULL_NOTE.to_owned());
+                }
+                slot.xinput_index = index;
                 slot.pad = Some(pad);
                 slot.pad_error = None;
             }
@@ -497,12 +529,31 @@ impl Hub {
         }
     }
 
+    /// (v0.5.5) Posição XInput de um controle recém-criado. Só quando ela não vem e o XInput
+    /// já estava cheio, pergunta de novo algumas vezes: uma posição pode ter acabado de
+    /// liberar (outro controle saindo) e o Windows demora um instante para atribuí-la.
+    fn xinput_index_of(&self, pad: &mut dyn VirtualPad, kind: PadKind, was_full: bool) -> Option<u32> {
+        let mut index = pad.xinput_index();
+        if kind != PadKind::Xinput || !was_full {
+            return index;
+        }
+        for _ in 0..XINPUT_INDEX_RETRIES {
+            if index.is_some() {
+                break;
+            }
+            std::thread::sleep(XINPUT_INDEX_RETRY_DELAY);
+            index = pad.xinput_index();
+        }
+        index
+    }
+
     fn release_slot(slot: &mut Slot) {
         slot.conn = None;
         slot.pad = None; // drop desconecta o controle virtual
         slot.pad_kind = None;
         slot.pad_error = None;
         slot.xinput_index = None;
+        slot.pad_note = None;
     }
 
     fn pick_slot(st: &HubState, method: PairMethod, preferred: Option<usize>) -> Option<usize> {
@@ -898,6 +949,74 @@ mod tests {
 
     fn occupant(hub: &Hub, slot: usize) -> Option<String> {
         hub.snapshot().slots[slot].device.as_ref().map(|d| d.id.clone())
+    }
+
+    /// (v0.5.5) REPRODUÇÃO do "o 4º jogador só assiste": o PC que transmite tem uma manete
+    /// física (XInput 1), então sobram 3 posições XInput para os 4 slots. O 4º amigo ganhava
+    /// um Xbox 360 virtual que nenhum jogo XInput enxerga. Agora ele entra como DS4, com aviso.
+    #[test]
+    fn fourth_player_becomes_ds4_when_xinput_is_full() {
+        let backend = Arc::new(MockBackend::with_xinput_limit(3));
+        let hub = Hub::new(backend.clone());
+        let mut rxs = Vec::new();
+        for id in ["peer-a", "peer-b", "peer-c", "peer-d"] {
+            let (j, rx) = join(&hub, Credential::Approved, id);
+            j.unwrap();
+            rxs.push(rx);
+        }
+        let snap = hub.snapshot();
+        let dev = |i: usize| snap.slots[i].device.clone().unwrap();
+        for i in 0..3 {
+            assert_eq!(dev(i).xinput_index, Some(i as u32));
+            assert_eq!(dev(i).pad_note, None);
+        }
+        assert_eq!(dev(3).xinput_index, None);
+        assert_eq!(dev(3).pad_note.as_deref(), Some(XINPUT_FULL_NOTE));
+        assert!(dev(3).virtual_pad);
+        assert_eq!(dev(3).mode, PadKind::Xinput, "o modo pedido pelo jogador não muda");
+        let kinds: Vec<_> = backend.plugged().iter().map(|h| h.kind).collect();
+        assert_eq!(kinds, [PadKind::Xinput, PadKind::Xinput, PadKind::Xinput, PadKind::Dinput]);
+        // O 4º jogador controla o DS4.
+        let conn = hub.lock().slots[3].conn.unwrap();
+        assert!(hub.apply_input(conn, &packet(0, buttons::A)));
+        assert_eq!(backend.plugged()[3].state().buttons, buttons::A);
+    }
+
+    /// (v0.5.5) Sem o XInput cheio nada muda: 4 Xbox 360, todos com posição, sem aviso.
+    #[test]
+    fn four_players_stay_xinput_when_there_is_room() {
+        let backend = Arc::new(MockBackend::with_xinput_limit(4));
+        let hub = Hub::new(backend.clone());
+        let _rxs: Vec<_> = ["a", "b", "c", "d"].iter().map(|id| join(&hub, Credential::Approved, id).1).collect();
+        assert!(backend.plugged().iter().all(|h| h.kind == PadKind::Xinput));
+        assert!(hub.snapshot().slots.iter().all(|s| s.device.as_ref().unwrap().pad_note.is_none()));
+    }
+
+    /// (v0.5.5) Driver antigo que não informa a posição XInput: com 4 posições no total e 4
+    /// jogadores, todos são vistos pelo jogo e nenhum pode virar DS4. A decisão usa o XInput
+    /// cheio ANTES de criar o controle, não a posição que o driver deixou de informar.
+    #[test]
+    fn old_driver_without_index_never_demotes_a_visible_pad() {
+        let backend =
+            Arc::new(MockBackend { xinput_limit: Some(4), hide_xinput_index: true, ..Default::default() });
+        let hub = Hub::new(backend.clone());
+        let _rxs: Vec<_> = ["a", "b", "c", "d"].iter().map(|id| join(&hub, Credential::Approved, id).1).collect();
+        assert!(backend.plugged().iter().all(|h| h.kind == PadKind::Xinput));
+        assert!(hub.snapshot().slots.iter().all(|s| s.device.as_ref().unwrap().pad_note.is_none()));
+    }
+
+    /// (v0.5.5) Quem entrou como DS4 tenta o XInput de novo ao mudar de slot, se houver vaga.
+    #[test]
+    fn ds4_fallback_retries_xinput_after_a_slot_frees_up() {
+        let backend = Arc::new(MockBackend::with_xinput_limit(3));
+        let hub = Hub::new(backend.clone());
+        let _rxs: Vec<_> = ["a", "b", "c", "d"].iter().map(|id| join(&hub, Credential::Approved, id).1).collect();
+        assert!(hub.disconnect("a"));
+        hub.move_to("d", 1).unwrap();
+        let d = hub.snapshot().slots[0].device.clone().unwrap();
+        assert_eq!(d.id, "d");
+        assert_eq!(d.pad_note, None);
+        assert!(d.xinput_index.is_some());
     }
 
     #[test]

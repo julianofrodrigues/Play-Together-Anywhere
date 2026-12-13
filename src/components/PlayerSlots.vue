@@ -72,8 +72,9 @@ function onSelect(id: string, e: Event): void {
               </span>
               <ConnectionBadge v-if="s.device.method === 'friend'" :link="s.device.link" />
               <span class="badge">{{ s.device.source === "gamepad" ? "🎮 Manete física" : "👆 Toque" }}</span>
-              <span class="badge" :title="modeTitle(s.device.mode)">
-                {{ s.device.mode === "dinput" ? "D-Input (PS4)" : "XInput (Xbox)" }}
+              <!-- (v0.5.5) Com aviso de XInput cheio, o controle virtual real é um DS4. -->
+              <span class="badge" :title="modeTitle(s.device.padNote ? 'dinput' : s.device.mode)">
+                {{ s.device.mode === "dinput" || s.device.padNote ? "D-Input (PS4)" : "XInput (Xbox)" }}
               </span>
               <span v-if="s.device.xinputIndex !== null" class="badge">XInput {{ s.device.xinputIndex + 1 }}</span>
               <!-- (v0.5.4) Os comandos deste celular vão para a transmissão que este aparelho assiste. -->
@@ -86,6 +87,8 @@ function onSelect(id: string, e: Event): void {
               </span>
             </p>
             <p v-if="s.device.padError" class="slot__error">{{ s.device.padError }}</p>
+            <!-- (v0.5.5) XInput cheio: este jogador está como DualShock 4 (veja doc/controles.md). -->
+            <p v-else-if="s.device.padNote" class="slot__note">⚠ {{ s.device.padNote }}</p>
 
             <div class="slot__actions">
               <label class="move">
@@ -194,6 +197,11 @@ function onSelect(id: string, e: Event): void {
 .slot__error {
   font-size: var(--text-sm);
   color: var(--danger);
+}
+
+.slot__note {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }
 
 .slot__actions {

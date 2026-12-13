@@ -1,5 +1,34 @@
 # Histórico
 
+## v0.5.5 (em desenvolvimento): o 4º jogador de fora não conseguia jogar
+
+Correção só no PC que transmite (o dono dos controles virtuais). O protocolo, o canal `input` e os outros aparelhos não mudaram. Os números de versão em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json` continuam `0.5.4` até a publicação.
+
+### Regressão: com 4 jogadores de outros aparelhos, o último só assiste
+
+**Sintoma:** com mais de 3 jogadores vindos de aparelhos diferentes (PC, notebook, tablet, celular), o 4º via a transmissão, mas nada do que ele apertava chegava ao jogo. Sempre o último a entrar.
+
+**Causa:** o XInput do Windows tem só **4 posições** (`XUSER_MAX_COUNT`), para o sistema inteiro. A manete física de quem transmite (ou outro controle virtual, como o da Steam) ocupa uma delas. Os 4 slots do app (P1 a P4) criam 4 Xbox 360 virtuais pelo ViGEmBus, e o 4º fica **sem posição XInput**: o controle existe no Windows, recebe os comandos, mas nenhum jogo que lê XInput o enxerga. O hub não tinha como perceber; o único sinal era o selo "XInput N" faltando no card do jogador. A lógica de slots estava certa (o teste `four_viewers_of_different_origins_all_get_to_play` confirma: os 4 recebem slot e comandos).
+
+**Correção** (`gamepad.rs`, `controllers.rs`):
+
+- Antes de criar um Xbox 360 virtual, o hub confere se as 4 posições XInput já respondem como ocupadas (`XInputGetState` de 0 a 3, o que inclui manetes físicas e controles de outros programas). Se estavam cheias e o controle criado ficou sem posição, o slot recebe um **DualShock 4 virtual (D-Input)**, que não usa as posições do XInput. O Xbox 360 invisível é desconectado.
+- A conferência é feita antes de criar, e não depois: depois, o próprio controle novo contaria como uma das 4, e num ViGEmBus antigo que não informa a posição um controle visível viraria DS4 por engano.
+- Com o XInput cheio, a posição do controle novo é consultada até 5 vezes, com 20 ms entre elas (uma posição pode ter acabado de liberar). Sem o XInput cheio, não há espera.
+- O card do jogador mostra o aviso (`padNote`) e o selo "D-Input (PS4)". O modo pedido pelo jogador continua XInput: na próxima troca de modo ou de slot, o hub tenta o XInput de novo.
+- Com até 4 controles XInput no PC, nada muda: os 4 slots continuam Xbox 360, como antes.
+
+**Limite que continua:** jogos que só leem XInput aceitam no máximo 4 controles no PC, e isso é do Windows. Para 5 jogadores (4 de fora + a manete do PC), o jogo precisa aceitar controles de PlayStation (DirectInput, SDL, Steam Input). Num jogo só XInput, o 5º não tem como entrar; desconectar a manete física de quem transmite libera a posição.
+
+### Testes
+
+- `controllers::tests::fourth_player_becomes_ds4_when_xinput_is_full`: reprodução com 3 posições livres (PC com uma manete física). O 4º vira DS4, com aviso, e os comandos chegam a ele.
+- `controllers::tests::four_players_stay_xinput_when_there_is_room`: com 4 posições livres, os 4 continuam Xbox 360, sem aviso.
+- `controllers::tests::ds4_fallback_retries_xinput_after_a_slot_frees_up`: quando uma posição libera, mover o jogador tenta o XInput de novo.
+- `controllers::tests::old_driver_without_index_never_demotes_a_visible_pad`: com um driver que não informa a posição, 4 jogadores em 4 posições continuam Xbox 360.
+- `stream::sender::tests::four_viewers_of_different_origins_all_get_to_play`: 4 amigos (3 na sala, 1 só pela transmissão) recebem slot e comandos.
+- O `MockBackend` ganhou `xinput_limit` e `hide_xinput_index` (opcionais) para simular o limite e um driver antigo. Sem eles, o comportamento simulado é o de antes.
+
 ## v0.5.4: lobby, D-Input no app, celulares de vários aparelhos na mesma transmissão e menos atraso na LAN
 
 Versão `0.5.4` em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. O pacote de 16 bytes não mudou. O canal `input` ganhou as manetes 4 a 7 e o pedido `maxWidth`, e o convite ganhou o campo `z` (só no QR Code); versões anteriores ignoram os três. Use a mesma versão em todos os aparelhos para ter as correções dos dois lados. Detalhes em [remote-play.md](remote-play.md#o-que-mudou-na-v054) e [protocolo.md](protocolo.md).
