@@ -56,6 +56,33 @@ impl SendParams {
     }
 }
 
+/// (v0.5.4) Grupos de mídia (msid) diferentes para o vídeo e o som: sem lip sync no receptor.
+pub const VIDEO_STREAM_ID: &str = "pta-screen";
+pub const AUDIO_STREAM_ID: &str = "pta-audio";
+
+/// (v0.5.4) Quadros de vídeo que cabem no buffer de taxa (VBV) do codificador. Com um buffer
+/// pequeno, um quadro-chave não sai muitas vezes maior que um quadro comum: sem a rajada de
+/// centenas de pacotes que estoura o buffer do roteador Wi-Fi (perda, travada e mais pedidos de
+/// quadro-chave).
+pub const VBV_FRAMES: u32 = 3;
+/// (v0.5.4) Quadro-chave periódico a cada tantos segundos (antes, 2 s). Os pedidos do receptor
+/// (perda) continuam gerando um na hora, limitados por `congestion::KeyframeGate`.
+pub const GOP_SECONDS: u32 = 4;
+
+/// (v0.5.4) Tamanho do buffer de taxa (VBV), em bits, para `bitrate` e `fps`.
+pub fn vbv_bits(bitrate: u32, fps: u32) -> u32 {
+    (bitrate / fps.max(1)).saturating_mul(VBV_FRAMES)
+}
+
+/// (v0.5.4) Redução da imagem: 2 (metade) quando a origem passa da largura máxima permitida.
+pub fn capture_scale(source_width: u32, max_width: u32) -> u32 {
+    if source_width > max_width.max(1) {
+        2
+    } else {
+        1
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaUpdate {
     /// Primeiro quadro codificado (ou codificador recriado).
@@ -126,6 +153,8 @@ pub struct MediaPipeline {
     bitrate: Arc<AtomicU32>,
     /// (v0.4.4) Janela transmitida escondida: vídeo preto e áudio em silêncio.
     blank: Arc<AtomicBool>,
+    /// (v0.5.4) Largura máxima atual: a da rota ou a menor pedida por quem assiste.
+    max_width: Arc<AtomicU32>,
     params: SendParams,
 }
 
@@ -140,7 +169,7 @@ impl MediaPipeline {
                 rtcp_feedback: vec![],
             },
             "video".to_owned(),
-            "pta-screen".to_owned(),
+            VIDEO_STREAM_ID.to_owned(),
         ));
         let audio = Arc::new(TrackLocalStaticSample::new(
             RTCRtpCodecCapability {
@@ -153,7 +182,11 @@ impl MediaPipeline {
                 rtcp_feedback: vec![],
             },
             "audio".to_owned(),
-            "pta-screen".to_owned(),
+            // (v0.5.4) Grupo de mídia próprio para o som. Com o vídeo e o som no mesmo grupo
+            // ("stream id"), o navegador sincroniza os dois (lip sync) e segura cada quadro até o
+            // som correspondente sair do buffer de áudio, que é maior: dezenas de ms a mais de
+            // atraso na imagem. Num jogo, imagem rápida vale mais que a sincronia perfeita.
+            AUDIO_STREAM_ID.to_owned(),
         ));
         Arc::new(Self {
             video,
@@ -162,8 +195,24 @@ impl MediaPipeline {
             stop: Arc::new(AtomicBool::new(false)),
             bitrate: Arc::new(AtomicU32::new(params.video_bitrate)),
             blank: Arc::new(AtomicBool::new(false)),
+            max_width: Arc::new(AtomicU32::new(params.max_width)),
             params,
         })
+    }
+
+    /// (v0.5.4) Taxa da rota com que a transmissão começou (o teto do controle automático).
+    pub fn route_bitrate(&self) -> u32 {
+        self.params.video_bitrate
+    }
+
+    /// (v0.5.4) Largura máxima da imagem: nunca acima da da rota.
+    pub fn set_max_width(&self, px: u32) {
+        self.max_width.store(px.min(self.params.max_width), Ordering::Relaxed);
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn max_width(&self) -> u32 {
+        self.max_width.load(Ordering::Relaxed)
     }
 
     /// Pede um quadro-chave (amigo novo conectou ou perdeu pacotes).
@@ -211,11 +260,13 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
     let params = m.params;
     let t0 = Instant::now();
 
-    // Vídeo: captura -> (fila de 1 quadro) -> codificador -> RTP.
-    let (frames_tx, frames_rx) = std::sync::mpsc::sync_channel::<RawFrame>(1);
+    // Vídeo: captura -> (caixa de 1 quadro, sempre o mais novo) -> codificador -> RTP.
+    let frames = Arc::new(super::mailbox::Mailbox::<RawFrame>::new());
+    let frames_tx = frames.clone();
     {
         let (stop, up, fk, rt, video, bitrate) =
             (m.stop.clone(), up.clone(), m.force_key.clone(), rt.clone(), m.video.clone(), m.bitrate.clone());
+        let frames_rx = frames.clone();
         std::thread::Builder::new()
             .name("pta-encoder".into())
             .spawn(move || {
@@ -226,7 +277,7 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                 // Um panic aqui encerra só esta transmissão (com aviso), não o app inteiro.
                 let r = guarded("o codificador de vídeo", || encoder_win::run(
                     ep,
-                    frames_rx,
+                    &frames_rx,
                     fk,
                     stop.clone(),
                     bitrate,
@@ -243,6 +294,8 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                     },
                 ))
                 .and_then(|r| r);
+                // Avisa a captura que não há mais quem codifique.
+                frames_rx.close();
                 if let Err(e) = r {
                     if !stop.swap(true, Ordering::Relaxed) {
                         up(MediaUpdate::Failed(e));
@@ -257,6 +310,7 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
     let (opened_tx, opened_rx) = std::sync::mpsc::channel::<Result<(), String>>();
     {
         let (stop, up, fk, blank) = (m.stop.clone(), up.clone(), m.force_key.clone(), m.blank.clone());
+        let max_width = m.max_width.clone();
         let up2 = up.clone();
         std::thread::Builder::new()
             .name("pta-capture".into())
@@ -277,6 +331,7 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                     }
                     Err(e) => {
                         stop.store(true, Ordering::Relaxed);
+                        frames_tx.close();
                         let _ = opened_tx.send(Err(e));
                         return;
                     }
@@ -383,7 +438,8 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                             }
                         }
                     }
-                    let scale = if cap.source_width() > params.max_width { 2 } else { 1 };
+                    // (v0.5.4) A largura máxima pode cair durante a transmissão (celular pediu).
+                    let scale = capture_scale(cap.source_width(), max_width.load(Ordering::Relaxed));
                     let wait = min_gap.saturating_sub(last_sent.elapsed()).as_millis().max(1) as u32;
                     let captured = if hidden { Ok(None) } else { cap.next_frame(wait.min(16), scale, &mut buf) };
                     match captured {
@@ -430,10 +486,10 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                         if let Some((data, w, h)) = &latest {
                             let frame =
                                 RawFrame { data: data.clone(), width: *w, height: *h, time: (t0.elapsed().as_nanos() / 100) as i64 };
-                            // Codificador ocupado: descarta (melhor que acumular atraso).
-                            match frames_tx.try_send(frame) {
-                                Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
-                                Err(_) => return,
+                            // (v0.5.4) Codificador ocupado: o quadro novo substitui o que ainda
+                            // esperava (antes o novo era descartado e o velho, codificado).
+                            if frames_tx.put(frame).is_err() {
+                                return;
                             }
                             last_sent = Instant::now();
                             fresh = false;
@@ -441,6 +497,8 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                     }
                 }
                 });
+                // Sem captura, o codificador para de esperar quadros.
+                frames_tx.close();
                 if let Err(e) = outcome {
                     if !stop.swap(true, Ordering::Relaxed) {
                         up2(MediaUpdate::Failed(e));
@@ -523,6 +581,38 @@ mod tests {
         assert!(!hides_stream(Background, false));
         // Trocada pela tela inteira: atrás de outra, a tela inteira mostraria outra coisa.
         assert!(hides_stream(Background, true));
+    }
+
+    /// (v0.5.4) Latência: vídeo e som em grupos diferentes (sem lip sync segurando a imagem).
+    #[test]
+    fn video_and_audio_use_separate_stream_groups() {
+        use webrtc::track::track_local::TrackLocal;
+        let m = MediaPipeline::new(SendParams::for_route(LinkKind::Lan));
+        assert_eq!(m.video.stream_id(), VIDEO_STREAM_ID);
+        assert_eq!(m.audio.stream_id(), AUDIO_STREAM_ID);
+        assert_ne!(VIDEO_STREAM_ID, AUDIO_STREAM_ID);
+    }
+
+    /// (v0.5.4) Quem assiste só consegue **baixar** a resolução, nunca subir acima da rota.
+    #[test]
+    fn requested_max_width_never_exceeds_the_route_and_drives_the_scale() {
+        let lan = SendParams::for_route(LinkKind::Lan);
+        let m = MediaPipeline::new(lan);
+        assert_eq!(m.max_width(), lan.max_width);
+        m.set_max_width(99_999);
+        assert_eq!(m.max_width(), lan.max_width);
+        m.set_max_width(1280);
+        assert_eq!(m.max_width(), 1280);
+        assert_eq!(capture_scale(2560, m.max_width()), 2);
+        assert_eq!(capture_scale(1280, m.max_width()), 1);
+        assert_eq!(capture_scale(3840, 0), 2, "largura zero nunca trava a conta");
+    }
+
+    #[test]
+    fn vbv_holds_a_few_frames_so_keyframes_do_not_burst() {
+        assert_eq!(vbv_bits(20_000_000, 60), 20_000_000 / 60 * VBV_FRAMES);
+        assert_eq!(vbv_bits(8_000_000, 0), 8_000_000 * VBV_FRAMES, "fps zero não divide por zero");
+        assert!(vbv_bits(20_000_000, 60) < 20_000_000 / 10, "bem menos que 100 ms de vídeo");
     }
 
     #[test]

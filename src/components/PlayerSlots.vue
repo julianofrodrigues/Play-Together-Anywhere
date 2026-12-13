@@ -76,6 +76,14 @@ function onSelect(id: string, e: Event): void {
                 {{ s.device.mode === "dinput" ? "D-Input (PS4)" : "XInput (Xbox)" }}
               </span>
               <span v-if="s.device.xinputIndex !== null" class="badge">XInput {{ s.device.xinputIndex + 1 }}</span>
+              <!-- (v0.5.4) Os comandos deste celular vão para a transmissão que este aparelho assiste. -->
+              <span
+                v-if="s.device.relayed"
+                class="badge badge--accent"
+                title="Este celular está jogando no PC que transmite para você. Volta para cá quando o player fecha ou é minimizado."
+              >
+                📺 Na transmissão
+              </span>
             </p>
             <p v-if="s.device.padError" class="slot__error">{{ s.device.padError }}</p>
 

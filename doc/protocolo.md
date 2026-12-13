@@ -120,7 +120,24 @@ Os pacotes de entrada (16 bytes) são os mesmos de cima. O que muda é como o ap
 | Convite | `pta1:` + JSON em base64url: `v` (1), `h` (Nick#ID e chave do host), `t` (token, 32 hex), `e` (validade, Unix ms), `o` (oferta WebRTC em SDP, opcional) | Host |
 | Resposta | `pta1a:` + JSON em base64url: `v`, `k` (resumo do convite), `s` (resposta WebRTC em SDP) | Amigo, só na Internet P2P |
 
-Limites: 16 KB por link. O QR Code só é gerado até 2300 caracteres.
+Limites: 16 KB por link. O texto do QR Code tem no máximo 2300 caracteres (`MAX_QR_LEN`).
+
+#### (v0.5.4) QR Code de convite longo
+
+Uma oferta WebRTC com muitos candidatos de rede (várias placas, IPv6, VPN) deixava o link acima de 2300 caracteres, e o convite ficava sem QR Code. Agora o link copiado continua o mesmo, e o QR Code usa a primeira forma que couber (`invite::qr_text`):
+
+| Ordem | Texto do QR Code | `qrScope` em `InviteInfo` |
+| --- | --- | --- |
+| 1 | O próprio link | `full` |
+| 2 | O link com a oferta comprimida no campo novo `z` (DEFLATE + base64url) no lugar de `o` | `full` |
+| 3 | O link sem oferta | `lan`: o QR Code vale só na mesma rede; para a Internet, o app pede para enviar o link |
+
+Regras de `z` na leitura (`invite::decode_at`):
+
+- `o` e `z` juntos: convite inválido.
+- A descompressão para em 16 KB (`MAX_SDP_LEN`): poucos bytes que viram gigabytes ("bomba de compressão") são recusados sem gastar memória.
+- Base64 inválido, DEFLATE inválido, texto que não é UTF-8 ou oferta vazia: convite inválido.
+- Versões até a v0.5.3 ignoram `z` (campo desconhecido). Para elas, o QR Code comprimido vale como convite só da rede local.
 
 ### Transportes
 
@@ -172,7 +189,7 @@ Mensagens JSON de texto na **sessão já autenticada** entre os dois PCs (a mesm
 | Sentido | `type` | Campos | Significado |
 | --- | --- | --- | --- |
 | quem transmite → quem assiste | `streamOffer` | `sid` (número da transmissão), `sdp` | Convite ou oferta nova (também a resposta a `streamJoin`) |
-| quem assiste → quem transmite | `streamAnswer` | `sid`, `sdp` | Clicou em **Assistir**; resposta WebRTC |
+| quem assiste → quem transmite | `streamAnswer` | `sid`, `sdp` | Clicou em **Jogar** (até a v0.5.3, **Assistir**); resposta WebRTC |
 | quem assiste → quem transmite | `streamLeave` | `sid`, `reason` (opcional) | Saiu, recusou, ou já está assistindo outra transmissão. A transmissão continua para os outros |
 | quem assiste → quem transmite | `streamJoin` | `sid` | Quer voltar. Só quem foi convidado para aquele `sid` recebe um `streamOffer` novo |
 | quem transmite → quem assiste | `streamStop` | `sid`, `reason` (opcional) | A transmissão acabou para todos (ou o `streamJoin` era de uma transmissão que já acabou) |
@@ -191,8 +208,10 @@ Uma conexão WebRTC por amigo, criada por quem transmite (`webrtc-rs`) e respond
 
 | Trilha | Codec | Detalhes |
 | --- | --- | --- |
-| Vídeo | H.264, `packetization-mode=1`, `profile-level-id=42e01f` | Baseline, CBR, até 60 FPS. Quadro-chave a cada 2 s, quando um amigo conecta e quando o receptor pede (PLI/FIR) |
-| Áudio | Opus 48 kHz, quadros de 10 ms, FEC, DTX | O player acrescenta `stereo=1;sprop-stereo=1` na resposta para receber em estéreo |
+| Vídeo | H.264, `packetization-mode=1`, `profile-level-id=42e01f` | Baseline, CBR, até 60 FPS. Quadro-chave a cada 4 s (antes 2 s), quando um amigo conecta e quando o receptor pede (PLI/FIR), no máximo um a cada 500 ms (v0.5.4). Buffer de taxa (VBV) de 3 quadros (v0.5.4). Grupo de mídia (`msid`) `pta-screen` |
+| Áudio | Opus 48 kHz, quadros de 10 ms, FEC, DTX | O player acrescenta `stereo=1;sprop-stereo=1` na resposta para receber em estéreo. (v0.5.4) Grupo de mídia próprio, `pta-audio`: o navegador não segura a imagem para sincronizar com o som |
+
+(v0.5.4) **Taxa automática.** Os relatórios de recepção (RTCP Receiver Report) de cada amigo ajustam a taxa dele (`stream::congestion::LossController`): perda acima de 8% corta a taxa proporcionalmente (no máximo uma vez a cada 400 ms, nunca abaixo de 1,5 Mbit/s); perda abaixo de 2% por 1,5 s sobe 8% por passo, até a taxa da rota. Como o codificador é um só, vale o menor limite entre todos (automáticos e pedidos). O painel do PC mostra "rede: até N Mbit/s" ao lado de quem está limitando. Não depende de nada novo do outro lado: todo navegador manda esses relatórios.
 
 ### Canal `input` (manetes de quem assiste)
 
@@ -200,13 +219,17 @@ Canal de dados criado por quem transmite, **sem ordem e sem retransmissão** (`o
 
 | Offset | Tamanho | Campo |
 | --- | --- | --- |
-| 0 | 1 | Número da manete local de quem assiste (0 a 3) |
+| 0 | 1 | Número da manete de quem assiste: 0 a 3 = manetes do aparelho; (v0.5.4) 4 a 7 = celulares pareados nele e repassados (slot N de lá = manete 3 + N) |
 | 1 | 16 | Pacote de 16 bytes descrito acima (versão `0x01`) |
 
 - O player envia quando o estado muda e, sem mudança, a cada 100 ms (um pacote perdido logo é substituído).
 - Ao minimizar ou sair, o player manda um pacote neutro para cada manete que estava ativa.
-- Mensagens com outro tamanho ou manete fora de 0 a 3 são ignoradas, sem ocupar slot.
-- Cada manete ocupa um slot do hub (`PairMethod::Friend`, `client_id` `stream-<24 hex da chave>-<N>`). Se o dono do PC desconectar essa manete no painel **Jogadores**, ela não volta até a próxima conexão.
+- Mensagens com outro tamanho ou manete fora de 0 a 7 são ignoradas, sem ocupar slot. PCs até a v0.5.3 ignoram as manetes 4 a 7.
+- Cada manete ocupa um slot do hub (`PairMethod::Friend`, `client_id` `stream-<24 hex da chave>-<N>`). Se o dono do PC desconectar essa manete no painel **Jogadores**, ela não volta até a próxima conexão. Os celulares repassados aparecem como `Nick#ID 📱N`. A sala continua com 4 jogadores no total.
+
+#### (v0.5.4) Repasse dos celulares de quem assiste
+
+Quem assiste liga o repasse (comando `controllers_relay`) enquanto o player está aberto e visível. Os celulares pareados nele pela página do controle (QR Code ou código; `PairMethod::Qr` e `Code`) deixam de ter controle virtual local, e cada pacote deles, já validado pelo `InputPacket::decode`, chega à interface pelo evento `relay-input` (`{ slot, packet }`). A interface reenvia o estado a cada 100 ms, numera a sequência por celular e manda um pacote neutro quando o repasse desliga ou o celular sai. **Nunca são repassados:** amigos que entraram por Nick#ID e manetes que chegaram por uma transmissão (evita laços e impede usar um aparelho como ponte para outro PC).
 
 #### (v0.5.3) Pedidos em texto no canal `input`
 
@@ -229,6 +252,18 @@ Além das mensagens binárias, quem assiste pode mandar **mensagens de texto** (
 O codificador é um só para todos os que assistem, então o pedido mais baixo vale para todos. O painel **Transmissão de tela** do PC mostra "pediu até N Mbit/s" ao lado de quem pediu.
 
 **Compatibilidade:** PCs até a v0.5.2 ignoram mensagens de texto nesse canal (só liam binário). Um celular v0.5.3 assistindo a um PC antigo continua funcionando, só sem o limite de taxa (o buffer do perfil continua valendo, porque é aplicado no próprio celular).
+
+(v0.5.4) Segundo pedido, a **largura máxima** da imagem que a tela de quem assiste aproveita (o lado maior da tela, em pixels físicos). O Remote Play manda junto com o perfil:
+
+```json
+{ "type": "maxWidth", "px": 1920 }
+{ "type": "maxWidth", "px": null }
+```
+
+- `px` `null` ou `0` tira o limite; outros valores ficam entre 640 e 7680 (`MIN_VIEWER_WIDTH`, `MAX_VIEWER_WIDTH`). Texto como `"1920"` ou número negativo é ignorado.
+- Uma mudança por amigo a cada 500 ms, só na conexão atual, e some quando ele sai.
+- Vale a menor largura entre todos, nunca acima da largura da rota (2560 px na LAN, 1920 px na Internet). Se a imagem de origem passar dela, é reduzida pela metade (`media::capture_scale`).
+- Não existe pedido em texto para a taxa automática: ela só vem dos relatórios RTCP da própria conexão.
 
 ## Como alterar o protocolo
 

@@ -148,7 +148,11 @@ onUnmounted(() => clearInterval(clock));
               <span v-else-if="used">Convite já usado ou cancelado.</span>
               <span v-else>Válido por {{ remaining }}</span>
             </p>
-            <p v-if="!info.qrSvg" class="meta">O link é longo demais para um QR Code. Copie e envie por mensagem.</p>
+            <p v-if="!info.qrSvg" class="meta">Não foi possível gerar o QR Code. Copie o link e envie por mensagem.</p>
+            <!-- (v0.5.4) O QR Code sempre aparece; quando a oferta da Internet não cabe, ele vale na rede local. -->
+            <p v-else-if="info.qrScope === 'lan' && info.internet" class="meta">
+              O QR Code vale para quem está na mesma rede. Para conectar pela Internet, envie o link.
+            </p>
           </div>
 
           <div class="net">

@@ -6,6 +6,7 @@ import {
   classifyRoute,
   inputMessage,
   isPrivateAddress,
+  MAX_PAD_INDEX,
   preferStereoOpus,
   readMetrics,
   routeLabel,
@@ -121,6 +122,8 @@ test("mensagem do canal input: manete + pacote de 16 bytes", () => {
   assert.equal(m.length, 17);
   assert.equal(m[0], 2);
   assert.deepEqual([...m.slice(1)], [...packet]);
-  assert.throws(() => inputMessage(4, packet));
+  // (v0.5.4) 4 a 7: celulares repassados pelo aparelho que assiste. Fora disso, recusado.
+  assert.equal(inputMessage(MAX_PAD_INDEX, packet)[0], 7);
+  for (const bad of [8, -1, 1.5, NaN, 255]) assert.throws(() => inputMessage(bad, packet), String(bad));
   assert.throws(() => inputMessage(0, new Uint8Array(15)));
 });

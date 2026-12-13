@@ -10,13 +10,18 @@ import {
   bitrateRequest,
   isEdgeSwipe,
   latencyLevel,
+  maxWidthRequest,
   nativePacket,
   profileById,
+  viewerMaxWidth,
   withSeq,
 } from "../composables/remotePlay";
 import { useRemotePlaySettings } from "../composables/useRemotePlaySettings";
 import { useStreamReceiver } from "../composables/useStreamReceiver";
 import { forwardNativePad, setImmersive, setLandscape, useNativePad, watchNativePads } from "../composables/useNativePad";
+import { withLayout } from "../composables/padLayout";
+import { usePadLayout } from "../composables/usePadLayout";
+import { useRelay } from "../composables/useRelay";
 
 /**
  * (v0.5.3) Remote Play: o jogo do PC em tela cheia no celular, com baixa latência.
@@ -46,6 +51,11 @@ const menuOpen = ref(false);
 const { opacity, profile: profileId, audio } = useRemotePlaySettings();
 const profile = computed(() => profileById(profileId.value));
 const native = useNativePad();
+/** (v0.5.4) XInput (Xbox) ou D-Input (PlayStation): o mesmo da tela de controle. */
+const { layout } = usePadLayout();
+/** (v0.5.4) Celulares pareados neste aparelho (página do controle) jogam junto, pelas manetes 4 a 7. */
+const relay = useRelay();
+const relayed = ref(0);
 
 const rx = useStreamReceiver({
   incoming: () => props.incoming,
@@ -56,7 +66,7 @@ const rx = useStreamReceiver({
     sendProfile();
     push(true);
   },
-  beforeClose: () => releaseInputs(),
+  beforeClose: () => releaseInputs(true),
   onClosed: () => emit("left"),
 });
 
@@ -82,9 +92,19 @@ function firstGamepad(): Gamepad | null {
 
 /** Estado atual de quem comanda: manete nativa, manete pela Gamepad API ou toque. */
 function current(): Uint8Array {
+  return withLayout(currentRaw(), layout.value);
+}
+
+function currentRaw(): Uint8Array {
   if (native.nativeActive.value) return nativePkt ?? buildPacket(null, 0, true);
   if (fallbackName.value !== null) return buildPacket(firstGamepad(), 0, true);
   return encodeTouch(touchState, 0);
+}
+
+/** (v0.5.4) Celulares repassados: o que mudou e o reenvio periódico de cada um. */
+function pushRelay(): void {
+  for (const r of relay.buffer.due(performance.now())) rx.sendPacketAt(r.index, r.packet);
+  relayed.value = relay.buffer.size;
 }
 
 /** Envia se mudou, ou a cada `HEARTBEAT_MS` mesmo sem mudança. */
@@ -98,13 +118,20 @@ function push(force = false): void {
   lastAt = now;
 }
 
-/** Solta tudo no PC (sai do Remote Play, app em segundo plano, menu aberto). */
-function releaseInputs(): void {
+/**
+ * Solta tudo no PC (sai do Remote Play, app em segundo plano, menu aberto). `closing`: a conexão
+ * vai fechar, então o repasse dos celulares também desliga (eles voltam a este aparelho).
+ */
+function releaseInputs(closing = false): void {
   touch.value?.release();
   touchState = neutralLogical();
-  const neutral = physical.value ? buildPacket(null, 0, true) : encodeTouch(neutralLogical(), 0);
+  const neutral = withLayout(physical.value ? buildPacket(null, 0, true) : encodeTouch(neutralLogical(), 0), layout.value);
   if (rx.sendPacket(withSeq(neutral, seq))) seq = (seq + 1) & 0xffff;
   lastSent = null;
+  if (closing) {
+    for (const r of relay.stop()) rx.sendPacketAt(r.index, r.packet);
+    relayed.value = 0;
+  }
 }
 
 function onTouch(state: PadLogical): void {
@@ -120,7 +147,11 @@ function poll(): void {
     fallbackName.value = null;
   }
   push();
+  pushRelay();
 }
+
+// Trocou o layout no menu: o PC recebe o modo novo no próximo pacote.
+watch(layout, () => push(true));
 
 watch(physical, (isPhysical) => {
   // A manete assumiu: solta qualquer dedo que estivesse na tela. Saiu: os botões voltam na hora.
@@ -134,6 +165,9 @@ watch(physical, (isPhysical) => {
 // ------------------------------------------------------------ perfil e som
 function sendProfile(): void {
   rx.sendText(bitrateRequest(profile.value));
+  // (v0.5.4) Resolução que esta tela aproveita: acima disso o PC reduz a imagem pela metade,
+  // o que alivia o decodificador do celular (FPS) e a rede.
+  rx.sendText(maxWidthRequest(viewerMaxWidth(screen.width, screen.height, window.devicePixelRatio)));
 }
 
 watch(profile, () => {
@@ -217,6 +251,7 @@ onMounted(async () => {
   pollTimer = setInterval(poll, POLL_MS);
   profileTimer = setInterval(sendProfile, PROFILE_RESEND_MS);
   document.addEventListener("visibilitychange", onVisibility);
+  void relay.start();
   const off = await forwardNativePad((p) => {
     nativePkt = p.connected ? nativePacket(p.packet) : null;
     push();
@@ -227,6 +262,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true;
+  relay.stop();
   clearInterval(pollTimer);
   clearInterval(profileTimer);
   document.removeEventListener("visibilitychange", onVisibility);
@@ -250,7 +286,7 @@ onUnmounted(() => {
 
     <!-- Sem manete: controle virtual por cima do jogo, com a opacidade escolhida. -->
     <div v-if="!physical" class="rp__touch" :style="{ opacity }">
-      <TouchController ref="touch" @change="onTouch" />
+      <TouchController ref="touch" :layout="layout" @change="onTouch" />
     </div>
 
     <!-- Indicador discreto: latência, FPS e rede. -->
@@ -284,9 +320,11 @@ onUnmounted(() => {
       v-model:opacity="opacity"
       v-model:profile="profileId"
       v-model:audio="audio"
+      v-model:layout="layout"
       :peer="incoming.peer"
       :physical="physical"
       :metrics="rx.metrics.value"
+      :relayed="relayed"
       @close="menuOpen = false"
       @end="endStream"
     />
@@ -324,6 +362,12 @@ onUnmounted(() => {
   inset: 0;
   z-index: 1;
   transition: opacity 120ms ease;
+  /*
+   * (v0.5.4) Camada própria e isolada: apertar um botão redesenha só os botões, e o vídeo por
+   * baixo (camada do decodificador) não precisa ser recomposto junto com eles.
+   */
+  contain: layout paint style;
+  will-change: opacity;
 }
 
 /* O controle virtual fica por cima do vídeo: sem o fundo da tela de controle. */

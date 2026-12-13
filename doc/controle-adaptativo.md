@@ -1,5 +1,10 @@
 # Controle adaptativo e tela bloqueada (v0.5.2)
 
+> **Mudanças da v0.5.4:**
+> - A tela de controle **não abre mais sozinha** ao entrar na sala. O painel da sala (lobby) oferece **📺 Jogar com a tela** e **🎮 Usar só como controle**. A sessão de controle (leitura nativa da manete, Foreground Service) continua começando na conexão, como antes.
+> - Botão **🎮 XInput (Xbox) / 🎮 D-Input (PS)** na barra da tela de controle (`usePadLayout.ts`). O bit `FLAG_DINPUT` vai em todo pacote do toque e da Gamepad API (`withLayout`) e, pelo comando `native_pad_layout`, nos pacotes da manete nativa (`native_pad::to_packet`). O controle virtual mostra L1/L2/R1/R2, △ ○ ✕ □ e as cores PlayStation.
+> - `TouchController.vue`: botões ~15% menores; Select, Home e Start no topo.
+
 Etapa 5.2. Vale só para o app do celular (Android e iOS). O Desktop não muda: todas as peças novas
 ficam atrás de `isMobile` no frontend e de `cfg(mobile)` / dependências só do celular no Rust. A
 única mudança compartilhada é a regra de prioridade em `friend.rs`, que o Desktop nunca liga.

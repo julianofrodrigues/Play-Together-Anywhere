@@ -14,6 +14,7 @@ import {
 } from "../composables/streamMetrics";
 import { streamRetry, streamViewerActive } from "../composables/useStream";
 import { PadSlots } from "../composables/padSlots";
+import { useRelay } from "../composables/useRelay";
 
 /**
  * `minimized`: o player fica escondido, mas a conexão continua aberta (Esc).
@@ -58,6 +59,12 @@ const lastPacket: (Uint8Array | null)[] = [null, null, null, null];
 const lastSent = [0, 0, 0, 0];
 /** Posição (P1 a P4) de cada manete, estável enquanto ela estiver ligada (v0.4.3). */
 const padSlots = new PadSlots(4);
+/**
+ * (v0.5.4) Celulares pareados neste PC (página do controle) jogam junto, pelas manetes 4 a 7.
+ * Antes isso só funcionava porque o controle virtual do celular reaparecia na Gamepad API.
+ */
+const relay = useRelay();
+const relayed = ref(0);
 
 function errorMessage(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : "Erro desconhecido.";
@@ -97,12 +104,16 @@ function localPads(): Gamepad[] {
 
 /** Manda um pacote neutro para cada manete que estava ativa (solta botões e alavancas). */
 function releaseInputs(): void {
+  // (v0.5.4) Os celulares repassados voltam para este PC (controle virtual local).
+  const relayRelease = relay.stop();
+  relayed.value = 0;
   if (input?.readyState !== "open") return;
   for (let i = 0; i < 4; i++) {
     // Neutro, mas ainda marcado como manete física (senão o PC do amigo mostra "toque").
     if (lastPacket[i]) input.send(inputMessage(i, buildPacket(null, seq++, true)));
     lastPacket[i] = null;
   }
+  for (const r of relayRelease) input.send(inputMessage(r.index, r.packet));
 }
 
 function sendInputs(): void {
@@ -123,6 +134,8 @@ function sendInputs(): void {
     lastSent[i] = now;
     lastPacket[i] = gp ? packet : null;
   }
+  for (const r of relay.buffer.due(now)) input.send(inputMessage(r.index, r.packet));
+  relayed.value = relay.buffer.size;
 }
 
 async function updateStats(): Promise<void> {
@@ -316,6 +329,7 @@ watch(
     } else {
       streamViewerActive.value = true;
       setFullscreen(true);
+      void relay.start();
       poke();
       void play();
     }
@@ -329,6 +343,7 @@ onMounted(async () => {
   if (!props.minimized) setFullscreen(true);
   statsTimer = setInterval(() => void updateStats(), 1000);
   inputTimer = setInterval(sendInputs, INPUT_POLL_MS);
+  if (!props.minimized) void relay.start();
   try {
     await connect();
   } catch (e) {
@@ -380,7 +395,10 @@ function fmt(v: number | null, unit = ""): string {
     </div>
 
     <div class="player__bar">
-      <span class="player__who">{{ incoming.peer }} · 🎮 {{ pads }} {{ pads === 1 ? "manete" : "manetes" }}</span>
+      <span class="player__who">
+        {{ incoming.peer }} · 🎮 {{ pads }} {{ pads === 1 ? "manete" : "manetes" }}
+        <template v-if="relayed"> · 📱 {{ relayed }} {{ relayed === 1 ? "celular" : "celulares" }}</template>
+      </span>
       <button class="btn btn--ghost" type="button" :aria-pressed="showMetrics" @click="toggleMetrics">
         Métricas (F2)
       </button>

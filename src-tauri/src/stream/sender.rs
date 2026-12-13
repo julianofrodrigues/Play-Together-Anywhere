@@ -17,7 +17,7 @@
 //! então PCs e celulares de versões diferentes continuam se entendendo.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
@@ -35,8 +35,10 @@ use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
 use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use webrtc::rtcp::receiver_report::ReceiverReport;
 use webrtc::track::track_local::TrackLocal;
 
+use super::congestion::LossController;
 use super::media::MediaPipeline;
 use crate::controllers::{Credential, Hub, JoinRequest, LinkKind, ServerMsg};
 use crate::gamepad::PadKind;
@@ -44,11 +46,20 @@ use crate::protocol::PACKET_LEN;
 use crate::rtc::NetConfig;
 
 pub const INPUT_LABEL: &str = "input";
+/// Manetes ligadas ao aparelho de quem assiste: números 0 a 3 no canal "input".
 pub const MAX_LOCAL_PADS: usize = 4;
+/// (v0.5.4) Números 4 a 7: celulares pareados (pela página do controle) no aparelho de quem
+/// assiste e repassados por ele (`Hub::set_relay`). O slot N de lá chega como o número 3 + N.
+pub const RELAY_PAD_BASE: usize = MAX_LOCAL_PADS;
+/// Total de números de manete aceitos no canal "input".
+pub const MAX_VIEWER_PADS: usize = MAX_LOCAL_PADS + 4;
 const GATHER_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// (v0.5.3) Maior mensagem de texto aceita no canal "input" (pedidos de quem assiste).
 pub const MAX_CONTROL_LEN: usize = 256;
+/// (v0.5.4) Faixa aceita para a largura máxima pedida por quem assiste.
+pub const MIN_VIEWER_WIDTH: u32 = 640;
+pub const MAX_VIEWER_WIDTH: u32 = 7680;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewerEvent {
@@ -60,6 +71,12 @@ pub enum ViewerEvent {
     /// (v0.5.3) Quem assiste pediu um limite de taxa de vídeo, em bit/s (`None` = sem limite).
     /// O valor ainda não foi validado: `StreamService` limita a faixa e a frequência.
     MaxBitrate(Option<u32>),
+    /// (v0.5.4) Quem assiste pediu uma largura máxima de imagem (tela pequena ou
+    /// decodificador fraco). `None` = sem limite. Já vem dentro da faixa aceita.
+    MaxWidth(Option<u32>),
+    /// (v0.5.4) Limite automático pela perda relatada pelo receptor (RTCP). `None` = a rede
+    /// aguenta a taxa da rota.
+    Congestion(Option<u32>),
 }
 
 /// Pedidos em texto (JSON) de quem assiste, no canal "input".
@@ -67,6 +84,7 @@ pub enum ViewerEvent {
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Control {
     MaxBitrate { bps: Option<u32> },
+    MaxWidth { px: Option<u32> },
 }
 
 /// (v0.5.3) Lê um pedido de quem assiste. Texto grande demais, JSON inválido ou pedido
@@ -75,9 +93,13 @@ pub fn parse_control(data: &[u8]) -> Option<ViewerEvent> {
     if data.len() > MAX_CONTROL_LEN {
         return None;
     }
-    // Um pedido só por enquanto: um `type` novo vira uma variante nova (e um `match`) aqui.
-    let Control::MaxBitrate { bps } = serde_json::from_slice::<Control>(data).ok()?;
-    Some(ViewerEvent::MaxBitrate(bps.filter(|&b| b > 0)))
+    match serde_json::from_slice::<Control>(data).ok()? {
+        Control::MaxBitrate { bps } => Some(ViewerEvent::MaxBitrate(bps.filter(|&b| b > 0))),
+        // (v0.5.4) Zero = sem limite; fora da faixa é limitado (nunca abaixo de 640 px).
+        Control::MaxWidth { px } => {
+            Some(ViewerEvent::MaxWidth(px.filter(|&p| p > 0).map(|p| p.clamp(MIN_VIEWER_WIDTH, MAX_VIEWER_WIDTH))))
+        }
+    }
 }
 
 pub type ViewerEventFn = Arc<dyn Fn(ViewerEvent) + Send + Sync>;
@@ -100,7 +122,7 @@ pub struct InputRouter {
     existing: Option<u64>,
     pads: Mutex<Vec<PadConn>>,
     /// Última sequência aplicada de cada manete (descarta pacotes que chegam fora de ordem).
-    last_seq: Mutex<[Option<u16>; MAX_LOCAL_PADS]>,
+    last_seq: Mutex<[Option<u16>; MAX_VIEWER_PADS]>,
 }
 
 impl InputRouter {
@@ -112,14 +134,14 @@ impl InputRouter {
             client_prefix: format!("stream-{key}"),
             link,
             existing,
-            pads: Mutex::new((0..MAX_LOCAL_PADS).map(|_| PadConn::Free).collect()),
-            last_seq: Mutex::new([None; MAX_LOCAL_PADS]),
+            pads: Mutex::new((0..MAX_VIEWER_PADS).map(|_| PadConn::Free).collect()),
+            last_seq: Mutex::new([None; MAX_VIEWER_PADS]),
         }
     }
 
     /// Aplica uma mensagem do canal "input". Mensagens fora do formato são ignoradas.
     pub fn apply(&self, msg: &[u8]) {
-        if msg.len() != PACKET_LEN + 1 || msg[0] as usize >= MAX_LOCAL_PADS {
+        if msg.len() != PACKET_LEN + 1 || msg[0] as usize >= MAX_VIEWER_PADS {
             return;
         }
         let idx = msg[0] as usize;
@@ -155,7 +177,14 @@ impl InputRouter {
             PadConn::Kicked => {}
             PadConn::Free => {
                 let (tx, rx) = unbounded_channel();
-                let name = if idx == 0 { self.name.clone() } else { format!("{} ({})", self.name, idx + 1) };
+                let name = if idx == 0 {
+                    self.name.clone()
+                } else if idx >= RELAY_PAD_BASE {
+                    // (v0.5.4) Celular repassado por quem assiste: "Ana#4821 📱1".
+                    pad_name(&self.name, &format!(" 📱{}", idx - RELAY_PAD_BASE + 1))
+                } else {
+                    pad_name(&self.name, &format!(" ({})", idx + 1))
+                };
                 let req = JoinRequest {
                     credential: Credential::Approved,
                     client_id: format!("{}-{idx}", self.client_prefix),
@@ -200,6 +229,12 @@ impl InputRouter {
     }
 }
 
+/// Nome do slot com um sufixo que sempre aparece (o hub corta nomes acima de 24 caracteres).
+fn pad_name(base: &str, suffix: &str) -> String {
+    let room = 24usize.saturating_sub(suffix.chars().count());
+    format!("{}{suffix}", base.chars().take(room).collect::<String>())
+}
+
 fn rtc_err(e: webrtc::Error) -> String {
     format!("Falha na transmissão: {e}")
 }
@@ -231,13 +266,26 @@ impl ViewerConn {
         let audio_sender = pc.add_track(media.audio.clone() as Arc<dyn TrackLocal + Send + Sync>).await.map_err(rtc_err)?;
 
         // Pedido de quadro-chave do receptor (perda de pacote, entrada no meio do fluxo).
+        // (v0.5.4) E os relatórios de recepção (RTCP RR): a perda que o receptor vê ajusta a
+        // taxa desta conexão (`LossController`), em vez de mandar 20 Mbit/s fixos para um Wi-Fi
+        // que não aguenta (atraso alto e quadros perdidos).
         let m = media.clone();
+        let congestion = on_event.clone();
         tokio::spawn(async move {
+            let mut ctl = LossController::new(m.route_bitrate());
+            let mut last_cap = None;
             while let Ok((packets, _)) = video_sender.read_rtcp().await {
                 for p in packets {
                     let any = p.as_any();
                     if any.is::<PictureLossIndication>() || any.is::<FullIntraRequest>() {
                         m.request_keyframe();
+                    } else if let Some(rr) = any.downcast_ref::<ReceiverReport>() {
+                        for r in &rr.reports {
+                            if ctl.on_report(r.fraction_lost, Instant::now()) && ctl.cap() != last_cap {
+                                last_cap = ctl.cap();
+                                congestion(ViewerEvent::Congestion(last_cap));
+                            }
+                        }
                     }
                 }
             }
@@ -395,15 +443,60 @@ mod tests {
         assert_eq!(parse_control(big.as_bytes()), None);
     }
 
+    /// (v0.5.4) Largura máxima pedida por quem assiste (tela pequena ou decodificador fraco).
+    #[test]
+    fn max_width_requests_are_clamped_and_garbage_ignored() {
+        assert_eq!(parse_control(br#"{"type":"maxWidth","px":1920}"#), Some(ViewerEvent::MaxWidth(Some(1920))));
+        assert_eq!(parse_control(br#"{"type":"maxWidth","px":null}"#), Some(ViewerEvent::MaxWidth(None)));
+        assert_eq!(parse_control(br#"{"type":"maxWidth","px":0}"#), Some(ViewerEvent::MaxWidth(None)));
+        assert_eq!(parse_control(br#"{"type":"maxWidth","px":10}"#), Some(ViewerEvent::MaxWidth(Some(MIN_VIEWER_WIDTH))));
+        assert_eq!(parse_control(br#"{"type":"maxWidth","px":99999}"#), Some(ViewerEvent::MaxWidth(Some(MAX_VIEWER_WIDTH))));
+        assert_eq!(parse_control(br#"{"type":"maxWidth","px":"1920"}"#), None);
+        assert_eq!(parse_control(br#"{"type":"maxWidth","px":-1}"#), None);
+        // Um amigo não consegue disparar o controle automático de congestionamento por texto.
+        assert_eq!(parse_control(br#"{"type":"congestion","bps":1}"#), None);
+    }
+
     #[test]
     fn malformed_messages_are_ignored() {
         let hub = Arc::new(Hub::new(Arc::new(MockBackend::default())));
         let r = InputRouter::new(hub.clone(), "Ana#4821", "k", LinkKind::Internet, None);
-        // Tamanho errado e número de manete fora de 0 a 3: nenhum slot é ocupado.
+        // Tamanho errado e número de manete fora de 0 a 7: nenhum slot é ocupado.
         r.apply(&[0u8; 16]);
         r.apply(&[0u8; 18]);
-        r.apply(&packet(4, buttons::A));
+        r.apply(&packet(MAX_VIEWER_PADS as u8, buttons::A));
+        r.apply(&packet(255, buttons::A));
         assert!(hub.snapshot().slots.iter().all(|s| s.device.is_none()));
+    }
+
+    /// (v0.5.4) REGRESSÃO multi-dispositivo: celulares pareados pela web no aparelho de quem
+    /// assiste chegam como manetes 4 a 7 e ganham slots próprios, com nome identificável. A sala
+    /// continua limitada a 4 jogadores no total, e fechar a conexão libera tudo.
+    #[test]
+    fn relayed_phones_of_the_viewer_get_their_own_slots() {
+        let backend = Arc::new(MockBackend::default());
+        let hub = Arc::new(Hub::new(backend.clone()));
+        let r = InputRouter::new(hub.clone(), "Tablet#1234", "k", LinkKind::Lan, None);
+        r.apply(&packet(0, buttons::A)); // o toque do próprio tablet
+        r.apply(&packet(RELAY_PAD_BASE as u8, buttons::B)); // celular no slot 1 do tablet
+        r.apply(&packet(RELAY_PAD_BASE as u8 + 3, buttons::X)); // celular no slot 4 do tablet
+        assert_eq!(names(&hub), ["Tablet#1234", "Tablet#1234 📱1", "Tablet#1234 📱4"]);
+        assert_eq!(backend.handles()[1].state().buttons, buttons::B);
+        assert_eq!(backend.handles()[2].state().buttons, buttons::X);
+        // Mais um celular ocupa o 4º slot; o quinto aparelho não entra (sala cheia).
+        r.apply(&packet(RELAY_PAD_BASE as u8 + 1, buttons::Y));
+        r.apply(&packet(1, buttons::Y));
+        assert_eq!(hub.snapshot().slots.iter().filter(|s| s.device.is_some()).count(), 4);
+        r.close();
+        assert!(hub.snapshot().slots.iter().all(|s| s.device.is_none()));
+    }
+
+    #[test]
+    fn slot_names_keep_the_suffix_even_with_long_nicks() {
+        assert_eq!(pad_name("Ana#4821", " (2)"), "Ana#4821 (2)");
+        let long = pad_name(&format!("{}#1234", "x".repeat(20)), " 📱3");
+        assert_eq!(long.chars().count(), 24);
+        assert!(long.ends_with(" 📱3"));
     }
 
     #[test]

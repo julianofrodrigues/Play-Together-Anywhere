@@ -3,21 +3,27 @@ import { computed, onMounted, onUnmounted } from "vue";
 import ThemeToggle from "../ThemeToggle.vue";
 import { OPACITY_MAX, OPACITY_MIN, PROFILES, type ProfileId } from "../../composables/remotePlay";
 import type { StreamMetrics } from "../../composables/streamMetrics";
+import { layoutChip, type PadLayout } from "../../composables/padLayout";
 
 /**
  * (v0.5.3) Menu rápido do Remote Play. Abre pelo botão discreto na borda direita ou deslizando o
  * dedo da borda direita para dentro. Ajusta a opacidade dos botões, o perfil de bitrate/latência
  * e o som, e encerra a stream. As cores seguem o Modo Escuro e o Modo Claro.
+ * (v0.5.4) Também troca entre XInput (Xbox) e D-Input (PlayStation).
  */
 const opacity = defineModel<number>("opacity", { required: true });
 const profile = defineModel<ProfileId>("profile", { required: true });
 const audio = defineModel<boolean>("audio", { required: true });
+/** (v0.5.4) XInput (Xbox) ou D-Input (PlayStation). */
+const layout = defineModel<PadLayout>("layout", { required: true });
 
 const props = defineProps<{
   peer: string;
   /** Manete física conectada: os botões virtuais estão escondidos. */
   physical: boolean;
   metrics: StreamMetrics | null;
+  /** (v0.5.4) Celulares deste aparelho repassados para a transmissão agora. */
+  relayed?: number;
 }>();
 const emit = defineEmits<{ close: []; end: [] }>();
 
@@ -83,7 +89,24 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
             {{ audio ? "🔊 Som ligado" : "🔇 Som desligado" }}
           </button>
           <ThemeToggle />
+          <!-- (v0.5.4) Mesmo botão da tela de controle e da página do controle. -->
+          <button
+            class="btn btn--ghost"
+            type="button"
+            aria-label="Trocar tipo de controle"
+            :aria-pressed="layout === 'dinput'"
+            @click="layout = layout === 'dinput' ? 'xinput' : 'dinput'"
+          >
+            {{ layoutChip(layout) }}
+          </button>
         </section>
+        <p class="rp-menu__hint">
+          XInput: o PC vê um controle de Xbox. D-Input: um DualShock 4 (PlayStation), com △ ○ ✕ □ na tela.
+        </p>
+        <p v-if="relayed" class="rp-menu__hint">
+          📱 {{ relayed }} {{ relayed === 1 ? "celular pareado" : "celulares pareados" }} neste aparelho
+          {{ relayed === 1 ? "está jogando" : "estão jogando" }} junto nesta transmissão.
+        </p>
 
         <p class="rp-menu__hint rp-menu__tech" title="Codec e decodificador do vídeo recebido">🎞️ {{ decoderText }}</p>
 

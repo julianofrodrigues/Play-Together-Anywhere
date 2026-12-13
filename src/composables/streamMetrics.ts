@@ -129,11 +129,19 @@ export function readMetrics(stats: Iterable<Stat>, prev: StatsCursor | null): { 
   return { metrics, cursor };
 }
 
-/** Mensagem do canal "input": número da manete local (0 a 3) + pacote de 16 bytes. */
+/**
+ * Maior número de manete no canal "input": 0 a 3 são as manetes deste aparelho e (v0.5.4) 4 a 7
+ * os celulares pareados nele e repassados (`MAX_VIEWER_PADS` em src-tauri/src/stream/sender.rs).
+ */
+export const MAX_PAD_INDEX = 7;
+
+/** Mensagem do canal "input": número da manete (0 a 7) + pacote de 16 bytes. */
 // (v0.5.2) Tipo explícito `Uint8Array<ArrayBuffer>`: o TypeScript 5.7+ exige isso para
 // `RTCDataChannel.send`. Só o tipo muda; o conteúdo é o mesmo.
 export function inputMessage(padIndex: number, packet: Uint8Array): Uint8Array<ArrayBuffer> {
-  if (packet.length !== 16 || padIndex < 0 || padIndex > 3) throw new Error("pacote de entrada inválido");
+  if (packet.length !== 16 || !Number.isInteger(padIndex) || padIndex < 0 || padIndex > MAX_PAD_INDEX) {
+    throw new Error("pacote de entrada inválido");
+  }
   const out = new Uint8Array(17);
   out[0] = padIndex;
   out.set(packet, 1);

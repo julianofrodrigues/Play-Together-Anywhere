@@ -1,6 +1,6 @@
 # Arquitetura
 
-Versão documentada: v0.4.1.
+Versão documentada: v0.4.1, com os acréscimos até a v0.5.4 marcados em cada item.
 
 ## Visão geral
 
@@ -65,7 +65,8 @@ Depois de conectados, qualquer PC pode transmitir uma janela (ou a tela inteira)
 ```
 
 - **Uma codificação para todos.** `MediaPipeline` (`media.rs`) captura e codifica uma vez; as trilhas `TrackLocalStaticSample` entram em todas as `ViewerConn`, e o webrtc-rs copia cada pacote RTP para cada uma.
-- **Threads.** `pta-capture` (abre a fonte e captura), `pta-encoder` (Media Foundation; codificadores de GPU são assíncronos e atendidos pelos eventos `METransformNeedInput`/`METransformHaveOutput`) e `pta-audio` (WASAPI + Opus). Entre a captura e o codificador há uma fila de 1 quadro: se o codificador atrasa, o quadro velho é descartado. As threads escrevem nas trilhas com `Handle::block_on` do runtime Tokio.
+- **Threads.** `pta-capture` (abre a fonte e captura), `pta-encoder` (Media Foundation; codificadores de GPU são assíncronos e atendidos pelos eventos `METransformNeedInput`/`METransformHaveOutput`) e `pta-audio` (WASAPI + Opus). Entre a captura e o codificador há uma caixa de 1 quadro (`mailbox.rs`, v0.5.4): se o codificador atrasa, o quadro novo substitui o que esperava. A conversão para NV12 usa até 4 threads em imagens grandes (v0.5.4). As threads escrevem nas trilhas com `Handle::block_on` do runtime Tokio.
+- **Congestionamento (v0.5.4).** Cada `ViewerConn` lê os relatórios RTCP do vídeo: PLI/FIR pedem quadro-chave (limitados a um a cada 500 ms pelo codificador) e a perda dos Receiver Reports alimenta um `LossController` (`congestion.rs`), que vira o `auto_cap` daquele amigo. A taxa efetiva é a menor entre a rota, os limites pedidos e os automáticos.
 - **Fonte.** A janela é aberta pela interface `FrameSource`; a cópia GPU → CPU e a conversão para NV12 ficam em `Readback`. O id da janela vindo do frontend é conferido de novo contra a lista de janelas visíveis (`find_window`).
 - **Qualidade.** `SendParams`: 20 Mbit/s e até 2560 px na LAN, 8 Mbit/s e até 1920 px na Internet, 60 FPS. Com algum amigo pela Internet, vale a da Internet para todos; a taxa muda em tempo real por `CODECAPI_AVEncCommonMeanBitRate`.
 - **Manetes.** Cada amigo tem um `InputRouter`: a manete N dele ocupa um slot do `Hub` com `client_id` `stream-<chave>-<N>`. Se ele já é jogador da sala, a manete 1 usa o slot que ele já tem. Fechar a conexão libera os slots.
@@ -90,6 +91,9 @@ src/                           Frontend do PC (Vue 3, Composition API, TypeScrip
     friendPacket.ts            Manete do navegador (layout padrão) -> pacote de 16 bytes
     useStream.ts               Transmissão (evento "stream-changed"), ações e `streamViewerActive`
     streamMetrics.ts           Métricas do player (getStats), rota LAN/Internet, Opus estéreo, mensagem de 17 bytes
+    padLayout.ts               (v0.5.4) XInput/D-Input: bit do pacote, rótulos e valor salvo
+    usePadLayout.ts            (v0.5.4) Layout escolhido no app, salvo no aparelho e avisado à manete nativa
+    relay.ts / useRelay.ts     (v0.5.4) Repasse dos celulares deste aparelho para a transmissão assistida
   views/
     OnboardingView.vue         Primeira execução: pede o Nick
     DashboardView.vue          Tela principal
@@ -132,7 +136,9 @@ tests/                         Testes da página do celular (Node + navegador he
   src/stream/                  Transmissão de tela e som (v0.4)
     mod.rs                     StreamService: pares autorizados, transmissão com vários amigos, sair/voltar, comandos
     media.rs                   MediaPipeline: captura + codificação uma vez, trilhas compartilhadas, SendParams
-    sender.rs                  ViewerConn (WebRTC de um amigo) e InputRouter (manetes dele -> Hub)
+    sender.rs                  ViewerConn (WebRTC de um amigo) e InputRouter (manetes dele -> Hub, 0 a 7)
+    congestion.rs              (v0.5.4) LossController (taxa pela perda RTCP) e KeyframeGate
+    mailbox.rs                 (v0.5.4) Caixa de 1 quadro entre a captura e o codificador (sempre o mais novo)
     capture_win.rs             FrameSource, Readback (GPU -> CPU) e tela inteira (DXGI Desktop Duplication)
     wgc_win.rs                 Janela (Windows Graphics Capture) e lista de janelas
     convert.rs                 BGRA -> NV12 (BT.709, redução 2x)
@@ -209,10 +215,14 @@ O `Hub` recebe o backend de controle virtual (`gamepad::default_backend()`): ViG
 | `stream_viewer_dismiss` | `sid: number` | nada |
 | `stream_clear_notice` | nenhum | nada |
 | `native_pad_forward` | `on: boolean` | nada. (v0.5.3) Liga a entrega da manete nativa do celular à interface durante o Remote Play. No Desktop não tem efeito |
+| `native_pad_layout` | `dinput: boolean` | nada. (v0.5.4) A manete nativa do celular passa a levar o bit D-Input (PlayStation), como o toque |
+| `controllers_relay` | `on: boolean` | nada. (v0.5.4) Enquanto o player está aberto, repassa os celulares pareados aqui (QR/código) para a transmissão assistida. Veja [protocolo.md](protocolo.md#v054-repasse-dos-celulares-de-quem-assiste) |
 
 Evento `stream-changed`: payload `StreamSnapshot`, emitido a cada mudança (par conectou, amigo começou a assistir, transmissão acabou). Desde a v0.5.3, cada `ViewerView` traz `maxBitrate` (limite pedido pelo Remote Play do celular, ou `null`).
 
 Evento `native-pad-input` (v0.5.3, só no celular e só com `native_pad_forward(true)`): payload `{ connected: boolean, packet: number[16] }`. Veja [remote-play.md](remote-play.md).
+
+Evento `relay-input` (v0.5.4, só com `controllers_relay(true)`): payload `{ slot: 1..4, packet: number[16] }`, o pacote já validado de um celular pareado neste aparelho. O player o envia pelo canal `input` como manete `3 + slot`. Desde a v0.5.4, cada `ViewerView` traz também `autoBitrate` (limite automático pela perda da rede dele) e `maxWidth` (largura pedida pela tela dele), e cada `DeviceView` traz `relayed`. `InviteInfo` traz `qrScope` (`full` ou `lan`).
 
 Evento `peers-changed`: payload `PeersSnapshot`. Evento `friend-status`: payload `FriendStatus` (`phase`, `route`, `host`, `slot`, `message`, `answerCode`).
 
@@ -238,7 +248,9 @@ Detalhes do protocolo em [protocolo.md](protocolo.md). Regras de pareamento e sl
 - A chave privada da identidade fica só no Rust e no cofre do SO. Nenhum comando a devolve.
 - CSP da janela do app restrita a `'self'` e ao canal IPC do Tauri.
 - Permissões da janela limitadas a `core:default` e `core:window:allow-set-fullscreen` (player da transmissão).
-- A transmissão só é oferecida a pares de sessões autenticadas, só depois de quem assiste clicar em **Assistir**, e só a janela escolhida é capturada. Vídeo, áudio e manetes vão criptografados pelo WebRTC (DTLS-SRTP).
+- A transmissão só é oferecida a pares de sessões autenticadas, só depois de quem assiste clicar em **Jogar** (até a v0.5.3, **Assistir**), e só a janela escolhida é capturada.
+- (v0.5.4) O repasse para a transmissão só leva celulares pareados no próprio aparelho (QR/código), só enquanto o player está aberto, e cada pacote é validado antes de sair. Amigos e manetes vindas de outra transmissão nunca são repassados.
+- (v0.5.4) A oferta comprimida do QR Code do convite é descomprimida com limite de 16 KB (proteção contra "bomba de compressão"). Vídeo, áudio e manetes vão criptografados pelo WebRTC (DTLS-SRTP).
 - O servidor na rede local exige credencial (token do QR, código de 6 dígitos ou chave de retomada) para abrir o WebSocket. A página em si é pública.
 - O tráfego na rede local não é criptografado (HTTP e WebSocket simples). Recomendado só em redes de confiança.
 - Mais detalhes em [controles.md](controles.md#segurança).

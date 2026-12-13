@@ -27,12 +27,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
-use crate::protocol::{buttons, InputPacket, PadState, FLAG_PHYSICAL_GAMEPAD, PACKET_LEN};
+use crate::protocol::{buttons, InputPacket, PadState, FLAG_DINPUT, FLAG_PHYSICAL_GAMEPAD, PACKET_LEN};
 
 /// Mesmo nome de `NATIVE_PAD_EVENT` em src/composables/useNativePad.ts.
 pub const NATIVE_PAD_EVENT: &str = "native-pad-input";
 
 static FORWARD_TO_UI: AtomicBool = AtomicBool::new(false);
+/// (v0.5.4) O usuário escolheu o modo D-Input (PlayStation) no controle do app.
+static DINPUT: AtomicBool = AtomicBool::new(false);
+
+/// (v0.5.4) Modo D-Input escolhido na interface (vale para a manete nativa também).
+pub fn dinput_enabled() -> bool {
+    DINPUT.load(Ordering::Acquire)
+}
+
+/// (v0.5.4) A interface trocou entre XInput (Xbox) e D-Input (PlayStation). A manete física
+/// lida pelo código nativo passa a levar o bit `FLAG_DINPUT`, como o toque e a Gamepad API.
+#[tauri::command]
+pub fn native_pad_layout(dinput: bool) {
+    DINPUT.store(dinput, Ordering::Release);
+}
 
 /// Pacote da manete física entregue à interface durante o Remote Play.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -128,7 +142,15 @@ pub fn to_state(raw: &RawPad) -> PadState {
 /// Pacote de 16 bytes. Com manete, leva a flag de manete física; sem ela, sai neutro e sem a flag
 /// (o PC do amigo volta a mostrar "Toque").
 pub fn to_packet(raw: &RawPad, seq: u16) -> [u8; PACKET_LEN] {
-    let flags = if raw.connected { FLAG_PHYSICAL_GAMEPAD } else { 0 };
+    to_packet_with(raw, seq, dinput_enabled())
+}
+
+/// (v0.5.4) `to_packet` com o modo explícito (D-Input liga o bit `FLAG_DINPUT`).
+pub fn to_packet_with(raw: &RawPad, seq: u16, dinput: bool) -> [u8; PACKET_LEN] {
+    let mut flags = if raw.connected { FLAG_PHYSICAL_GAMEPAD } else { 0 };
+    if dinput {
+        flags |= FLAG_DINPUT;
+    }
     InputPacket { flags, state: to_state(raw), seq }.encode()
 }
 
@@ -190,6 +212,20 @@ mod tests {
         assert_eq!(json["connected"], true);
         assert_eq!(json["packet"].as_array().map(Vec::len), Some(PACKET_LEN));
         assert_eq!(json["packet"][0], packet[0]);
+    }
+
+    /// (v0.5.4) D-Input escolhido no app: a manete nativa também pede o DualShock 4 no PC.
+    #[test]
+    fn dinput_layout_sets_only_the_mode_flag() {
+        let raw = RawPad { buttons: buttons::A, ..pad() };
+        let x = InputPacket::decode(&to_packet_with(&raw, 1, false)).unwrap();
+        let d = InputPacket::decode(&to_packet_with(&raw, 1, true)).unwrap();
+        assert!(!x.is_dinput() && d.is_dinput());
+        assert!(d.is_physical());
+        assert_eq!(x.state, d.state, "os botões não mudam com o modo");
+        // Sem manete: neutro, sem a flag física, mas mantendo o modo.
+        let n = InputPacket::decode(&to_packet_with(&RawPad::default(), 2, true)).unwrap();
+        assert!(n.is_dinput() && !n.is_physical());
     }
 
     #[test]

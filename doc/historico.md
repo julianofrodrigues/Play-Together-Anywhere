@@ -1,5 +1,54 @@
 # Histórico
 
+## v0.5.4: lobby, D-Input no app, celulares de vários aparelhos na mesma transmissão e menos atraso na LAN
+
+Versão `0.5.4` em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. O pacote de 16 bytes não mudou. O canal `input` ganhou as manetes 4 a 7 e o pedido `maxWidth`, e o convite ganhou o campo `z` (só no QR Code); versões anteriores ignoram os três. Use a mesma versão em todos os aparelhos para ter as correções dos dois lados. Detalhes em [remote-play.md](remote-play.md#o-que-mudou-na-v054) e [protocolo.md](protocolo.md).
+
+### App (celular)
+
+- **Lobby depois de conectar** (`DashboardView.vue`, `FriendRoom.vue`): a tela de controle não abre mais sozinha. O painel da sala mostra **📺 Jogar com a tela** (habilitado quando o PC transmite para o aparelho; se você tinha saído da transmissão, pede a conexão de novo) e **🎮 Usar só como controle**. A sessão de controle (manete nativa, tela bloqueada) continua ligada à conexão.
+- **D-Input e modo claro no controle do app** (`padLayout.ts`, `usePadLayout.ts`, `TouchController.vue`, `ControllerView.vue`, `RemotePlayMenu.vue`, `native_pad.rs`): botão **🎮 XInput (Xbox)** / **🎮 D-Input (PS)** na tela de controle e no menu rápido do Remote Play, com L1/L2/R1/R2, △ ○ ✕ □ e as cores do layout PlayStation da página do controle. O modo vai no bit `FLAG_DINPUT` de cada pacote (toque, Gamepad API e, pelo comando novo `native_pad_layout`, a manete nativa). O tema (Escuro/Claro) já existia nas duas telas e segue valendo para os botões.
+- **Botões menores e centro limpo** (`TouchController.vue`): cerca de 15% menores, mesma opacidade; Select, Home e Start foram para o topo.
+
+### Regressão: celular pela web ligado a outro aparelho (vários controles)
+
+**Sintoma:** com o notebook transmitindo para o PC e para o tablet, um celular sem app pareado pela página do controle do **tablet** não controlava o jogo. Numa versão antiga do PC, um celular pareado no PC que assistia funcionava.
+
+**Causa:** os comandos de um celular pareado pela web vão para o hub do aparelho em que ele entrou (o tablet). Nada repassava esse hub para a transmissão. No PC funcionava por acaso: o ViGEmBus criava um controle virtual para o celular, o Windows o mostrava como manete, e a Gamepad API do player o mandava pelo canal `input` como se fosse uma manete local. No Android e no iOS não existe controle virtual, e no PC o caminho dependia do driver, do foco da janela e da ordem das manetes.
+
+**Correção:** repasse explícito (`controllers.rs` `Hub::set_relay` e comando `controllers_relay`; `relay.ts`, `useRelay.ts`, `StreamPlayer.vue`, `RemotePlayView.vue`; `sender.rs`). Com o player aberto, os celulares pareados no aparelho saem pelo canal `input` como manetes 4 a 7, e o PC que transmite dá um slot a cada um (`Tablet#1234 📱1`). O controle virtual local deles é removido enquanto isso (no PC eles não aparecem em dobro). Minimizar, encerrar ou cair solta tudo do outro lado e devolve os controles locais.
+
+### Web (PC)
+
+- **"Assistir" virou "🎮 Jogar"** no aviso de transmissão recebida (`StreamPanel.vue`).
+- **Sem barra de rolagem durante a transmissão** (`base.css`, `DashboardView.vue`): com o player aberto, a página por trás não rola e a barra lateral some.
+- **QR Code de convite longo** (`invite.rs`, `peers.rs`, `InviteDialog.vue`): o QR Code sempre aparece. Usa o link completo; se não couber, a oferta comprimida (DEFLATE, campo `z`); se nem assim couber, o convite só para a rede local, com o aviso de enviar o link para a Internet. O link copiado não mudou. Dependência nova: `miniz_oxide` (Rust puro, já usada pelo Tauri).
+
+### Latência e FPS na LAN
+
+Teste relatado: atraso alto, tablet em ~10 FPS e notebook em ~30 FPS, com o PC transmissor em mais FPS. Causas e correções (tabela completa em [remote-play.md](remote-play.md#latência-e-fps-v054)):
+
+| Causa | Correção |
+| --- | --- |
+| Taxa fixa de 20 Mbit/s por aparelho, sem reagir à perda do Wi-Fi | Taxa automática por aparelho, pela perda dos relatórios RTCP (`congestion.rs`) |
+| Pedidos de quadro-chave em cascata e quadros-chave em rajada | No máximo um quadro-chave a cada 500 ms, VBV de 3 quadros, GOP de 4 s |
+| Tablet decodificando até 2560 px | O Remote Play pede a largura da própria tela (`maxWidth`) |
+| Quadro novo descartado na fila e o velho codificado | Caixa de 1 quadro que guarda o mais novo (`mailbox.rs`) |
+| Conversão de cor numa thread só | Até 4 threads (`convert.rs`) |
+| Imagem esperando o som (lip sync) | Vídeo e som em grupos de mídia separados |
+
+### Testes
+
+- Rust (`cargo test --lib`): 150 passaram, 1 ignorado. O ignorado (ponta a ponta, com captura real, Intel Quick Sync e dois receptores WebRTC) foi rodado à parte com `--ignored` e passou. Novos: repasse (só QR/código, nunca amigos; pacote sanitizado; soltar tudo ao sair ou mover; troca de modo sem controle local), manetes 4 a 7 e manete 8 recusada, `maxWidth` limitado, texto desconhecido ignorado, taxa automática, limite de quadros-chave, caixa de 1 quadro, conversão paralela igual à serial, grupos de mídia, VBV, QR Code de convite longo, oferta comprimida inválida e "bomba de compressão", D-Input na manete nativa.
+- Node: 94 de 94 passaram. `tests/pad-layout.test.mjs` e `tests/relay.test.mjs` são novos; `remote-play` e `stream-metrics` foram ampliados (largura da tela, manete 0 a 7 no canal). Os testes de navegador da página do controle (`controller-ui`) falharam em 1 a 4 de 39 por tempo esgotado, em testes diferentes a cada rodada; a página e o teste não mudaram nesta versão.
+- `vue-tsc --noEmit` sem erros.
+
+### Não testado nesta versão
+
+- Nada foi medido em aparelhos: o ganho de FPS e de atraso no tablet e no notebook, o repasse do celular pelo tablet e pelo PC, e o lobby no Android/iPhone.
+- O efeito do VBV curto e do GOP de 4 s nos codificadores de cada fabricante (NVENC, Quick Sync, AMF). Um codificador que recuse o VBV ignora o valor, como antes.
+- Sem build final (pedido desta etapa).
+
 ## v0.5.3: Remote Play no celular (jogos do PC direto no celular)
 
 Versão `0.5.3` em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. Protocolo de 16 bytes, convite e mensagens da sessão não mudaram. Detalhes em [remote-play.md](remote-play.md).

@@ -20,6 +20,21 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/*
+ * (v0.5.4) Durante a transmissão (player em tela cheia) a página por trás não rola e a barra de
+ * rolagem lateral some. A classe é ligada e desligada pelo DashboardView.
+ */
+html.is-streaming,
+html.is-streaming body {
+  overflow: hidden;
+  scrollbar-width: none;
+}
+
+html.is-streaming::-webkit-scrollbar,
+html.is-streaming body::-webkit-scrollbar {
+  display: none;
+}
+
 h1,
 h2,
 p {

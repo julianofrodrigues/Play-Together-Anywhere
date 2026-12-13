@@ -104,8 +104,13 @@ pub struct PeersSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct InviteInfo {
     pub link: String,
-    /// Ausente se o link é grande demais para um QR Code legível.
+    /// (v0.5.4) Sempre presente: o QR Code leva o link completo, a oferta comprimida ou, se
+    /// nem assim couber, o convite só para a rede local (veja `qr_scope`). `None` só se a
+    /// geração falhar.
     pub qr_svg: Option<String>,
+    /// (v0.5.4) `full` = o QR Code vale para rede local e Internet; `lan` = só rede local
+    /// (para a Internet, envie o link).
+    pub qr_scope: invite::QrScope,
     pub hint: String,
     pub expires_at: u64,
     /// O convite leva uma oferta WebRTC (conexão pela Internet possível).
@@ -352,15 +357,13 @@ impl PeerService {
         let rtc = rtc.map(Arc::new);
 
         let expires_at = now_ms() + INVITE_TTL.as_millis() as u64;
-        let payload = InvitePayload { v: invite::VERSION, h: host, t: token.clone(), e: expires_at, o: offer };
+        let payload = InvitePayload { v: invite::VERSION, h: host, t: token.clone(), e: expires_at, o: offer, z: None };
         let link = invite::encode(&payload);
-        let qr_svg = (link.len() <= invite::MAX_QR_LEN)
-            .then(|| {
-                qrcode::QrCode::new(link.as_bytes()).ok().map(|q| {
-                    q.render::<qrcode::render::svg::Color>().min_dimensions(256, 256).quiet_zone(true).build()
-                })
-            })
-            .flatten();
+        // (v0.5.4) O link copiado continua completo; o QR Code usa a versão que cabe.
+        let (qr_link, qr_scope) = invite::qr_text(&payload);
+        let qr_svg = qrcode::QrCode::new(qr_link.as_bytes())
+            .ok()
+            .map(|q| q.render::<qrcode::render::svg::Color>().min_dimensions(256, 256).quiet_zone(true).build());
 
         self.mutate(|st| {
             st.invites.insert(
@@ -382,6 +385,7 @@ impl PeerService {
         Ok(InviteInfo {
             link,
             qr_svg,
+            qr_scope,
             hint: invite_hint(&token),
             expires_at,
             internet: rtc.is_some(),

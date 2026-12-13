@@ -12,14 +12,18 @@ const props = defineProps<{
   error: string | null;
   busy: boolean;
   active: boolean;
+  /** (v0.5.4) Só no celular: o dono da sala está transmitindo para este aparelho. */
+  canPlay?: boolean;
 }>();
 const emit = defineEmits<{
   join: [link: string];
   leave: [];
   reconnect: [publicKey: string];
   forget: [publicKey: string];
-  /** (v0.5.2) Só no celular. */
+  /** (v0.5.2) Só no celular: "Usar só como controle". */
   openController: [];
+  /** (v0.5.4) Só no celular: "Jogar com a tela" (Remote Play). */
+  play: [];
 }>();
 
 const link = ref("");
@@ -114,19 +118,36 @@ async function copyCode(): Promise<void> {
           <button class="btn" type="button" @click="copyCode">{{ copied ? "Copiado ✓" : "Copiar código" }}</button>
         </div>
 
-        <p v-if="status.phase === 'connected'" class="label">
+        <p v-if="status.phase === 'connected' && !isMobile" class="label">
           Ligue uma manete a este computador e aperte um botão: ela passa a controlar o jogo no PC do seu amigo.
         </p>
 
-        <!-- (v0.5.2) Celular: volta para a tela de controle (toque ou manete física). -->
-        <button
-          v-if="isMobile && status.phase === 'connected'"
-          class="btn"
-          type="button"
-          @click="emit('openController')"
-        >
-          🎮 Abrir controle
-        </button>
+        <!--
+          (v0.5.4) Celular: lobby. Depois de conectar, o usuário escolhe como jogar; nada abre sozinho.
+          "Jogar com a tela" só fica disponível quando o PC está transmitindo para este aparelho.
+        -->
+        <div v-if="isMobile && status.phase === 'connected'" class="lobby" role="group" aria-label="Como jogar">
+          <p class="label">Como você quer jogar?</p>
+          <div class="lobby__choices">
+            <button class="btn lobby__choice" type="button" :disabled="!canPlay" @click="emit('play')">
+              <span aria-hidden="true">📺</span>
+              <span>
+                <strong>Jogar com a tela</strong>
+                <small>O jogo do PC aparece aqui, com o controle por cima.</small>
+              </span>
+            </button>
+            <button class="btn btn--ghost lobby__choice" type="button" @click="emit('openController')">
+              <span aria-hidden="true">🎮</span>
+              <span>
+                <strong>Usar só como controle</strong>
+                <small>Você olha a tela do PC; o celular vira a manete.</small>
+              </span>
+            </button>
+          </div>
+          <p v-if="!canPlay" class="hint">
+            Para jogar com a tela, o dono do PC precisa clicar em <strong>📺 Transmitir</strong> e escolher este aparelho.
+          </p>
+        </div>
         <button v-if="active" class="btn btn--ghost" type="button" @click="emit('leave')">
           {{ status.phase === "connected" ? "Sair da sala" : "Cancelar" }}
         </button>
@@ -246,6 +267,33 @@ async function copyCode(): Promise<void> {
 .scan {
   display: grid;
   gap: var(--space-2);
+}
+
+.lobby {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.lobby__choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-2);
+}
+
+.lobby__choice {
+  align-items: flex-start;
+  min-height: 64px;
+  text-align: left;
+}
+
+.lobby__choice span:last-child {
+  display: grid;
+  gap: 2px;
+}
+
+.lobby__choice small {
+  font-weight: 400;
+  opacity: 0.85;
 }
 
 .incoming {

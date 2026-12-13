@@ -25,7 +25,7 @@ const emit = defineEmits<{
 
 const outgoing = computed(() => props.snapshot?.outgoing ?? null);
 const incoming = computed(() => props.snapshot?.incoming ?? null);
-/** Aviso "Assistir / Recusar" (não aparece quando a oferta é resposta a "Voltar"). */
+/** Aviso "Jogar / Recusar" (não aparece quando a oferta é resposta a "Voltar"). */
 const offer = computed(() => (incoming.value?.phase === "offered" && !incoming.value.rejoin ? incoming.value : null));
 /** Amigos conectados que ainda não estão na transmissão. */
 const others = computed(() => {
@@ -60,8 +60,8 @@ const viewerText: Record<StreamViewer["phase"], string> = {
       </div>
 
       <p v-if="!snapshot?.links.length" class="hint">
-        Conecte-se com amigos (convite ou "Entrar na sala de um amigo") para transmitir uma janela para eles, ou assistir
-        à deles. Vale nos dois sentidos.
+        Conecte-se com amigos (convite ou "Entrar na sala de um amigo") para transmitir uma janela para eles, ou jogar
+        na transmissão deles. Vale nos dois sentidos.
       </p>
 
       <!-- A sua transmissão -->
@@ -85,6 +85,13 @@ const viewerText: Record<StreamViewer["phase"], string> = {
                 <span v-if="v.maxBitrate" title="Perfil escolhido no Remote Play do celular. Vale para todos que assistem.">
                   · pediu até {{ Math.round(v.maxBitrate / 1_000_000) }} Mbit/s
                 </span>
+                <span
+                  v-if="v.autoBitrate"
+                  title="A rede deste amigo está perdendo pacotes: a taxa baixou sozinha e sobe de novo quando a rede melhorar. Vale para todos que assistem."
+                >
+                  · rede: até {{ (v.autoBitrate / 1_000_000).toFixed(1) }} Mbit/s
+                </span>
+                <span v-if="v.maxWidth" title="Resolução que a tela deste aparelho aproveita.">· tela de {{ v.maxWidth }} px</span>
               </span>
             </div>
             <button v-if="v.phase === 'left'" class="btn btn--ghost" type="button" :disabled="busy" @click="emit('invite', v.linkId)">
@@ -149,7 +156,8 @@ const viewerText: Record<StreamViewer["phase"], string> = {
           <ConnectionBadge :link="offer.route" /> Abre em tela cheia. Suas manetes passam a controlar o jogo dele.
         </p>
         <div class="offer__actions">
-          <button class="btn" type="button" @click="emit('watch')">{{ isMobile ? "🎮 Jogar no celular" : "Assistir" }}</button>
+          <!-- (v0.5.4) "Jogar" no PC também (antes "Assistir"), o mesmo nome do app. -->
+          <button class="btn" type="button" @click="emit('watch')">{{ isMobile ? "🎮 Jogar no celular" : "🎮 Jogar" }}</button>
           <button class="btn btn--ghost" type="button" @click="emit('refuse', offer.sid)">Recusar</button>
         </div>
       </div>

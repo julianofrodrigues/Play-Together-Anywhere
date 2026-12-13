@@ -62,6 +62,30 @@ export function bitrateRequest(profile: StreamProfile): string {
   return JSON.stringify({ type: "maxBitrate", bps: profile.maxBitrate });
 }
 
+// ------------------------------------------------------------------ resolução (v0.5.4)
+
+/** Mesma faixa de `MIN_VIEWER_WIDTH` / `MAX_VIEWER_WIDTH` em src-tauri/src/stream/sender.rs. */
+export const MIN_VIEWER_WIDTH = 640;
+export const MAX_VIEWER_WIDTH = 7680;
+
+/**
+ * (v0.5.4) Largura máxima de imagem útil para esta tela: o lado maior, em pixels físicos.
+ * Mandar mais que isso só pesa no decodificador do celular (um tablet recebendo 2560 px ficava
+ * em ~10 FPS). `null` se a tela não informou um tamanho válido.
+ */
+export function viewerMaxWidth(screenW: unknown, screenH: unknown, dpr: unknown): number | null {
+  const ratio = typeof dpr === "number" && Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const sides = [screenW, screenH].filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
+  if (!sides.length) return null;
+  const px = Math.round(Math.max(...sides) * ratio);
+  return Math.min(MAX_VIEWER_WIDTH, Math.max(MIN_VIEWER_WIDTH, px));
+}
+
+/** Pedido de largura máxima no canal "input" (lido por `parse_control` no PC). */
+export function maxWidthRequest(px: number | null): string {
+  return JSON.stringify({ type: "maxWidth", px });
+}
+
 // ------------------------------------------------------------------ opacidade dos botões
 
 export const OPACITY_MIN = 0.15;

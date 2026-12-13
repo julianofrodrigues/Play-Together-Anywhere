@@ -1,6 +1,6 @@
 # Play Together Anywhere
 
-**Versão: v0.5.3** (Etapa 5.3: **Remote Play**, os jogos do PC em tela cheia no celular, com controle virtual ou manete ligada ao celular). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+**Versão: v0.5.4** (lobby no celular, modo PlayStation no controle do app, celulares de vários aparelhos na mesma transmissão e menos atraso na rede local). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
 
 **Autor:** Juliano Ferreira Rodrigues. © Juliano Ferreira Rodrigues, licença MIT (veja [Licença](#licença)).
 
@@ -32,6 +32,33 @@ Requisitos: Windows 10 ou 11, 64 bits. Para transmitir a tela com pouco atraso, 
 
 Quem já usa uma versão anterior pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Use a mesma versão em todos os PCs.** A v0.4.4 ainda conversa com a v0.4.1 e a v0.4.3, mas as correções só valem com ela nos dois lados. A v0.4.0 não conversa com as versões mais novas.
 
+## Novidades da v0.5.4
+
+**No celular (app):**
+
+- **Você escolhe como jogar.** Depois de entrar na sala, o app fica na tela inicial. No painel da sala aparecem **📺 Jogar com a tela** (o jogo do PC no celular, com o controle por cima) e **🎮 Usar só como controle** (você olha a tela do PC). "Jogar com a tela" fica disponível quando o PC está transmitindo para o celular.
+- **Modo PlayStation no app.** Na tela de controle e no menu rápido (**⋮**) do Remote Play, o botão **🎮 XInput (Xbox)** troca para **🎮 D-Input (PS)**: o PC passa a ver um controle DualShock 4 e a tela mostra L1/L2 e △ ○ ✕ □. Vale também para a manete ligada ao celular. O tema **Modo Escuro / Modo Claro** continua no mesmo lugar.
+- **Botões menores e centro livre.** Os botões da tela estão cerca de 15% menores, com a mesma transparência, e **Select, Home e Start** ficam no topo.
+
+**Vários controles em vários aparelhos:**
+
+- Um celular **sem o app** que abrir a página do controle de um aparelho que está **assistindo** (pelo QR Code de **Conectar Controle Celular** do tablet ou do PC) joga no PC que transmite. Exemplo: o notebook transmite para o PC e para o tablet; dois controles no PC, um no notebook e um celular pareado no tablet jogam juntos (até 4 jogadores). No PC que transmite, o celular aparece como `Tablet#1234 📱1`.
+- O repasse só vale enquanto o player está aberto. Ao minimizar ou sair, o celular volta a ser um controle do próprio aparelho.
+
+**No PC:**
+
+- O botão do aviso de transmissão agora é **🎮 Jogar** (antes, **Assistir**).
+- Com o player aberto, a barra de rolagem lateral some.
+- **O convite sempre tem QR Code.** Quando o link é longo, o QR Code leva o convite comprimido. Se nem assim couber, o QR Code vale para a mesma rede e o app avisa para enviar o link a quem está na Internet. O link copiado não mudou.
+
+**Menos atraso e FPS mais estável na rede local:**
+
+- A qualidade baixa sozinha quando o Wi-Fi de um aparelho começa a perder pacotes, e volta a subir quando a rede melhora. O PC mostra "rede: até N Mbit/s" ao lado de quem está limitando.
+- Menos quadros-chave em rajada (eles derrubavam os FPS no Wi-Fi), o quadro mais novo sempre vai para o codificador, a conversão de cor usa até 4 núcleos e a imagem não espera mais o som.
+- O celular pede a resolução da própria tela: um tablet não precisa mais decodificar 2560 px.
+
+Use a v0.5.4 em todos os aparelhos. Com versões antigas tudo continua funcionando, mas sem o repasse dos celulares, sem o pedido de resolução e, nos convites com QR Code comprimido, só na rede local.
+
 ## Novidades da v0.5.3 (Remote Play: jogos do PC no celular)
 
 Agora o celular também **mostra o jogo**. O PC transmite a janela do jogo (ou a tela inteira) e o som, e o celular abre tudo em tela cheia, deitado, com pouco atraso. Você joga pelos botões da tela ou por uma manete ligada ao celular. O app do PC continua igual: a transmissão é a mesma da v0.4, e PCs com a v0.5.3 seguem transmitindo e assistindo entre si como antes.
@@ -61,7 +88,7 @@ Agora o celular também **mostra o jogo**. O PC transmite a janela do jogo (ou a
    1. No PC, clique em **🤝 Convidar amigo** e depois em **Criar convite**.
    2. No celular, toque em **📷 Ler QR Code do convite** e aponte para o QR Code do PC. Depois toque em **Entrar na sala**.
    3. No PC, clique em **Aceitar** no cartão com o `Nick#ID` do celular. Para não precisar disso da próxima vez, marque o celular como confiável.
-   4. O celular mostra o seu jogador (por exemplo **P1**), e a tela de controle abre.
+   4. O celular mostra o seu jogador (por exemplo **P1**). (v0.5.4) Ele fica na tela inicial: no painel da sala, escolha **📺 Jogar com a tela** (depois do passo 4) ou **🎮 Usar só como controle**.
 4. **Transmita o jogo para o celular (no PC):**
    1. No painel **Transmissão de tela**, clique em **📺 Transmitir**.
    2. Escolha a janela do jogo, ou **Tela inteira**.
@@ -72,7 +99,7 @@ Agora o celular também **mostra o jogo**. O PC transmite a janela do jogo (ou a
    - **Pelos botões da tela:** eles ficam por cima do jogo. Para enxergar melhor, abra o menu (**⋮**) e diminua a **Opacidade dos botões**.
    - **Por uma manete:** pareie a manete no Bluetooth do celular, ou ligue-a na porta USB-C (com adaptador OTG, se precisar). Os botões da tela somem na hora. Se a manete desligar, eles voltam.
 7. **Se travar ou engasgar:** abra o menu e troque para **⚖️ Equilibrado** ou **📶 Rede fraca**. Se a conexão cair, o app tenta reconectar sozinho até 5 vezes. Depois disso aparece **↻ Reconectar**.
-8. **Para parar:** no menu, toque em **⏹ Encerrar stream**. Você continua na sala e volta à tela de controle. Para jogar de novo enquanto o PC estiver transmitindo, toque em **✕ Fechar** na tela de controle e depois em **▶ Voltar à transmissão**, no painel **Transmissão de tela**. No PC, **⏹ Parar transmissão** encerra para todos.
+8. **Para parar:** no menu, toque em **⏹ Encerrar stream**. Você continua na sala, na tela inicial. Para jogar de novo enquanto o PC estiver transmitindo, toque em **📺 Jogar com a tela** no painel da sala (ou em **▶ Voltar à transmissão**, no painel **Transmissão de tela**). No PC, **⏹ Parar transmissão** encerra para todos.
 
 **Limites desta versão:**
 - O PC transmite em H.264. O celular está pronto para HEVC (H.265), mas o PC ainda não envia nesse formato.
@@ -192,7 +219,7 @@ npm run tauri ios dev
 
 - **Transmitir uma janela para vários amigos ao mesmo tempo.** No painel **Transmissão de tela**, o botão **📺 Transmitir** abre uma janela em que você escolhe **o que** transmitir (a janela do jogo ou a tela inteira) e **para quem** (um ou mais amigos conectados). Funciona nos dois sentidos: o dono da sala transmite para os amigos, e um amigo pode transmitir para os outros.
 - **Só a janela escolhida.** Com uma janela escolhida, só ela vai para os amigos, mesmo se outra janela (WhatsApp, navegador, notificações) ficar por cima dela.
-- **Só para quem já foi autorizado.** A transmissão só pode ser oferecida a um par que já passou pelo convite e pela aprovação do Nick#ID (ou que é confiável). Quem recebe vê o aviso "Fulano quer transmitir para você" e escolhe **Assistir** ou **Recusar**.
+- **Só para quem já foi autorizado.** A transmissão só pode ser oferecida a um par que já passou pelo convite e pela aprovação do Nick#ID (ou que é confiável). Quem recebe vê o aviso "Fulano quer transmitir para você" e escolhe **Jogar** (até a v0.5.3, **Assistir**) ou **Recusar**.
 - **Saiu sem querer? Volta.** **Esc** só minimiza o player: a conexão continua aberta e o botão **▶ Voltar à transmissão** traz a imagem de volta na hora. Mesmo depois de **Sair da transmissão**, dá para voltar enquanto o amigo estiver transmitindo.
 - **Captura de baixa latência.** Uma janela é capturada com **Windows Graphics Capture**; a tela inteira, com **DXGI Desktop Duplication**. Os dois leem a imagem que o Windows compõe, então funcionam com jogos DirectX, Vulkan e OpenGL e com emuladores, sem mexer no processo do jogo.
 - **Vídeo H.264 pela placa de vídeo.** O app usa o codificador de hardware da GPU (NVENC, Quick Sync ou AMF) pelo Media Foundation do Windows. Se a GPU não tiver codificador, usa o codificador por software do Windows. O painel mostra qual está em uso.

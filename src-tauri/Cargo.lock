@@ -3296,7 +3296,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "play-together-anywhere"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "android-native-keyring-store",
  "axum",
@@ -3308,6 +3308,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "local-ip-address",
+ "miniz_oxide 0.8.9",
  "qrcode",
  "rand 0.8.8",
  "serde",

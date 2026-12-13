@@ -19,6 +19,8 @@ import {
   watchNativePads,
 } from "../composables/useNativePad";
 import { sessionText } from "../composables/useControllerSession";
+import { layoutChip, withLayout } from "../composables/padLayout";
+import { usePadLayout } from "../composables/usePadLayout";
 
 /**
  * (v0.5.2) Tela de controle do celular, aberta quando o celular entra na sala de um amigo.
@@ -35,6 +37,8 @@ const emit = defineEmits<{ close: []; leave: [] }>();
 
 const native = useNativePad();
 const { enabled: haptics } = useHaptics();
+/** (v0.5.4) XInput (Xbox) ou D-Input (PlayStation), como na página do controle. */
+const { layout, toggle: toggleLayout } = usePadLayout();
 const touch = ref<InstanceType<typeof TouchController> | null>(null);
 const oled = ref(false);
 
@@ -45,7 +49,9 @@ let poll: ReturnType<typeof setInterval> | undefined;
 let seq = 0;
 let lastPacket: Uint8Array | null = null;
 
-function send(packet: Uint8Array): void {
+function send(raw: Uint8Array): void {
+  // (v0.5.4) O modo vai em todo pacote: o PC troca o controle virtual (Xbox 360 / DualShock 4).
+  const packet = withLayout(raw, layout.value);
   if (samePacket(lastPacket, packet)) return;
   lastPacket = packet;
   void invoke("friend_input", { packet: Array.from(packet) }).catch(() => {});
@@ -82,6 +88,11 @@ watch(physical, (isPhysical) => {
   // A manete assumiu: solta qualquer dedo que estivesse na tela.
   if (isPhysical) touch.value?.release();
   else lastPacket = null;
+});
+
+// Trocou o layout: manda o estado atual de novo já com o modo novo.
+watch(layout, () => {
+  if (lastPacket) send(lastPacket);
 });
 
 /**
@@ -135,6 +146,15 @@ onUnmounted(() => {
       >
         {{ haptics ? "📳 Vibração" : "📴 Vibração" }}
       </button>
+      <button
+        class="chip"
+        type="button"
+        aria-label="Trocar tipo de controle"
+        :aria-pressed="layout === 'dinput'"
+        @click="toggleLayout"
+      >
+        {{ layoutChip(layout) }}
+      </button>
       <ThemeToggle class="chip" />
       <button class="chip" type="button" @click="oled = true">🔒 Tela bloqueada</button>
       <button class="chip" type="button" @click="guarded('close')">✕ Fechar</button>
@@ -143,7 +163,7 @@ onUnmounted(() => {
 
     <!-- Some suavemente quando a manete conecta; volta na hora quando ela desconecta. -->
     <Transition name="pad-swap" :duration="{ enter: 0, leave: 220 }">
-      <TouchController v-if="!physical" ref="touch" @change="onTouch" />
+      <TouchController v-if="!physical" ref="touch" :layout="layout" @change="onTouch" />
     </Transition>
 
     <Transition name="pad-card">
@@ -188,7 +208,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: calc(100vw - 2 * 38vmin);
+  max-width: calc(100vw - 2 * 34vmin);
   overflow-x: auto;
   transform: translateX(-50%);
   font-size: 0.8rem;

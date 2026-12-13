@@ -17,6 +17,15 @@
 //! vêm no bit `FLAG_DINPUT` de cada pacote. Trocar o modo recria o controle
 //! virtual do slot, no máximo uma vez a cada `MODE_SWITCH_COOLDOWN`, para um
 //! celular não conseguir inundar o sistema com controles plugados e removidos.
+//!
+//! Repasse para a transmissão (v0.5.4): enquanto este aparelho **assiste** à
+//! transmissão de um amigo, os celulares pareados aqui pela página do controle
+//! (QR Code ou código) podem ser repassados ao PC que transmite (`set_relay`).
+//! Nesse modo o slot fica sem controle virtual local (o jogo roda no outro PC)
+//! e cada pacote vai para o `RelaySink`, que a interface envia pelo canal
+//! "input" da transmissão. Amigos (Nick#ID) e manetes que chegaram por uma
+//! transmissão nunca são repassados: isso evitaria laços e impede que alguém de
+//! fora use este PC como ponte para mandar comandos ao PC de um terceiro.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -28,7 +37,7 @@ use tauri::State;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::gamepad::{BackendKind, PadBackend, PadKind, VirtualPad};
-use crate::protocol::{InputPacket, PadState};
+use crate::protocol::{InputPacket, PadState, PACKET_LEN};
 
 pub const MAX_SLOTS: usize = 4;
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
@@ -185,6 +194,23 @@ struct HubState {
     pairing: Option<Pairing>,
     resume: HashMap<String, ResumeRecord>,
     next_conn: u64,
+    /// (v0.5.4) Repasse para a transmissão ligado (veja `Hub::set_relay`).
+    relaying: bool,
+}
+
+/// (v0.5.4) Recebe os pacotes repassados: slot (1 a 4) e o pacote de 16 bytes já validado.
+pub type RelaySink = Arc<dyn Fn(u8, [u8; PACKET_LEN]) + Send + Sync>;
+
+/// (v0.5.4) Só celulares pareados aqui pela página do controle (QR Code ou código) podem ser
+/// repassados. Amigos (Nick#ID) e manetes de quem assiste a este PC ficam de fora.
+fn relayable(method: PairMethod) -> bool {
+    matches!(method, PairMethod::Qr | PairMethod::Code)
+}
+
+/// "Soltar tudo" no modo do aparelho (sem trocar o controle virtual do outro lado de tipo).
+fn neutral_packet(mode: PadKind) -> [u8; PACKET_LEN] {
+    let flags = if mode == PadKind::Dinput { crate::protocol::FLAG_DINPUT } else { 0 };
+    InputPacket { flags, state: PadState::default(), seq: 0 }.encode()
 }
 
 // ---------------------------------------------------------------------------
@@ -212,6 +238,8 @@ pub struct DeviceView {
     pub virtual_pad: bool,
     pub pad_error: Option<String>,
     pub xinput_index: Option<u32>,
+    /// (v0.5.4) Os comandos deste aparelho vão para a transmissão que este PC assiste.
+    pub relayed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -235,6 +263,7 @@ pub struct Hub {
     state: Mutex<HubState>,
     backend: Arc<dyn PadBackend>,
     listener: Mutex<Option<Listener>>,
+    relay: Mutex<Option<RelaySink>>,
 }
 
 fn now_ms() -> u64 {
@@ -289,9 +318,76 @@ impl Hub {
                 pairing: None,
                 resume: HashMap::new(),
                 next_conn: 1,
+                relaying: false,
             }),
             backend,
             listener: Mutex::new(None),
+            relay: Mutex::new(None),
+        }
+    }
+
+    fn relay_sink(&self) -> Option<RelaySink> {
+        self.relay.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// (v0.5.4) Liga (`Some`) ou desliga (`None`) o repasse dos celulares para a transmissão
+    /// que este aparelho está assistindo.
+    ///
+    /// - Ligado: os slots dos celulares pareados aqui ficam sem controle virtual local (o jogo
+    ///   está no outro PC; no Windows, o controle virtual também apareceria de novo na Gamepad
+    ///   API do player como uma manete "local", em dobro) e cada pacote vai para `sink`.
+    /// - Desligado: um pacote neutro solta tudo do outro lado e os controles virtuais voltam.
+    pub fn set_relay(&self, sink: Option<RelaySink>) {
+        let on = sink.is_some();
+        let old = std::mem::replace(&mut *self.relay.lock().unwrap_or_else(|p| p.into_inner()), sink);
+        let released: Vec<(u8, PadKind)> = self.mutate(|st| {
+            st.relaying = on;
+            let mut released = Vec::new();
+            for slot in 0..MAX_SLOTS {
+                let Some(dev) = st.slots[slot].conn.and_then(|c| st.devices.get(&c)) else { continue };
+                if !relayable(dev.method) {
+                    continue;
+                }
+                let mode = dev.mode;
+                if on {
+                    Self::drop_pad(&mut st.slots[slot]);
+                } else {
+                    self.ensure_pad(&mut st.slots[slot], mode);
+                    released.push((slot as u8 + 1, mode));
+                }
+            }
+            released
+        });
+        if let Some(old) = old.filter(|_| !on) {
+            for (slot, mode) in released {
+                old(slot, neutral_packet(mode));
+            }
+        }
+    }
+
+    /// Tira o controle virtual do slot (solto antes), mantendo o aparelho no slot.
+    fn drop_pad(slot: &mut Slot) {
+        if let Some(mut pad) = slot.pad.take() {
+            let _ = pad.update(&PadState::default());
+        }
+        slot.pad_kind = None;
+        slot.pad_error = None;
+        slot.xinput_index = None;
+    }
+
+    /// Controle virtual do slot conforme o repasse: sem controle local se o aparelho é repassado.
+    fn attach_pad(&self, st: &mut HubState, slot: usize, method: PairMethod, mode: PadKind) {
+        if st.relaying && relayable(method) {
+            Self::drop_pad(&mut st.slots[slot]);
+        } else {
+            self.ensure_pad(&mut st.slots[slot], mode);
+        }
+    }
+
+    /// Avisa o outro lado que o aparelho repassado no `slot` (0 a 3) saiu ou mudou: solta tudo.
+    fn relay_released(&self, slot: Option<(usize, PadKind)>) {
+        if let (Some((slot, mode)), Some(sink)) = (slot, self.relay_sink()) {
+            sink(slot as u8 + 1, neutral_packet(mode));
         }
     }
 
@@ -327,6 +423,7 @@ impl Hub {
                     virtual_pad: s.pad.is_some(),
                     pad_error: s.pad_error.clone(),
                     xinput_index: s.xinput_index,
+                    relayed: st.relaying && relayable(d.method),
                 }),
             })
             .collect();
@@ -519,7 +616,7 @@ impl Hub {
                 },
             );
             st.slots[slot].conn = Some(conn);
-            self.ensure_pad(&mut st.slots[slot], req.mode);
+            self.attach_pad(st, slot, method, req.mode);
 
             Ok(Joined {
                 conn_id: conn,
@@ -534,11 +631,12 @@ impl Hub {
     pub fn leave(&self, conn: u64) {
         let present = self.lock().devices.contains_key(&conn);
         if present {
-            self.mutate(|st| {
-                if let Some(dev) = st.devices.remove(&conn) {
-                    Self::release_slot(&mut st.slots[dev.slot]);
-                }
+            let relayed = self.mutate(|st| {
+                let dev = st.devices.remove(&conn)?;
+                Self::release_slot(&mut st.slots[dev.slot]);
+                (st.relaying && relayable(dev.method)).then_some((dev.slot, dev.mode))
             });
+            self.relay_released(relayed);
         }
     }
 
@@ -581,8 +679,10 @@ impl Hub {
         }
         let source = if packet.is_physical() { InputSource::Gamepad } else { InputSource::Touch };
         let wanted = if packet.is_dinput() { PadKind::Dinput } else { PadKind::Xinput };
+        let mut relay_slot = None;
         let changed = {
             let mut st = self.lock();
+            let relaying = st.relaying;
             let Some(dev) = st.devices.get_mut(&conn) else {
                 return true;
             };
@@ -600,12 +700,23 @@ impl Hub {
             let mut changed = dev.source != source;
             dev.source = source;
             let slot = dev.slot;
+            let relayed = relaying && relayable(dev.method);
 
             // Troca de modo, com limite de frequência. Dentro do intervalo,
             // o pedido fica pendente: o próximo pacote depois dele aplica.
             let now = Instant::now();
             let may_switch = dev.last_mode_switch.map_or(true, |t| now.duration_since(t) >= MODE_SWITCH_COOLDOWN);
-            if dev.mode != wanted && may_switch {
+            if relayed {
+                // (v0.5.4) Repassado: o controle virtual (e a troca de tipo) fica no PC que
+                // transmite. Aqui só o modo pedido é guardado e confirmado ao celular.
+                if dev.mode != wanted && may_switch {
+                    dev.mode = wanted;
+                    dev.last_mode_switch = Some(now);
+                    let _ = dev.tx.send(ServerMsg::Mode { mode: wanted, pad_error: None });
+                    changed = true;
+                }
+                relay_slot = Some(slot);
+            } else if dev.mode != wanted && may_switch {
                 dev.mode = wanted;
                 dev.last_mode_switch = Some(now);
                 let tx = dev.tx.clone();
@@ -622,6 +733,10 @@ impl Hub {
             }
             changed
         };
+        if let (Some(slot), Some(sink)) = (relay_slot, self.relay_sink()) {
+            // O pacote vai já validado (flags e botões desconhecidos zerados).
+            sink(slot as u8 + 1, packet.encode());
+        }
         if changed {
             self.notify(self.snapshot());
         }
@@ -633,25 +748,29 @@ impl Hub {
     }
 
     pub fn disconnect(&self, client_id: &str) -> bool {
-        self.mutate(|st| {
+        let (found, relayed) = self.mutate(|st| {
             let Some(conn) = Self::conn_by_client(st, client_id) else {
-                return false;
+                return (false, None);
             };
-            Self::kick_locked(st, conn, "Desconectado pelo PC.");
+            let relayed_mode =
+                st.devices.get(&conn).filter(|d| st.relaying && relayable(d.method)).map(|d| d.mode);
+            let slot = Self::kick_locked(st, conn, "Desconectado pelo PC.");
             // Sem retomada: para voltar, precisa parear de novo.
             st.resume.retain(|_, r| r.client_id != client_id);
-            true
-        })
+            (true, slot.zip(relayed_mode))
+        });
+        self.relay_released(relayed);
+        found
     }
 
     /// Move o aparelho para `target` (1 a 4). Se o slot estiver ocupado, troca.
     pub fn move_to(&self, client_id: &str, target: u8) -> Result<(), String> {
         let to = usize::from(target).checked_sub(1).filter(|&t| t < MAX_SLOTS).ok_or("Slot inválido.")?;
-        self.mutate(|st| {
+        let moved = self.mutate(|st| -> Result<Vec<(usize, PadKind)>, String> {
             let conn = Self::conn_by_client(st, client_id).ok_or("Controle não encontrado.")?;
             let from = st.devices[&conn].slot;
             if from == to {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let other = st.slots[to].conn;
 
@@ -669,8 +788,8 @@ impl Hub {
                     let _ = pad.update(&PadState::default());
                 }
                 // Cada aparelho leva o seu modo: o slot troca de tipo se precisar.
-                let mode = st.devices.get(&c).map_or(PadKind::Xinput, |d| d.mode);
-                self.ensure_pad(&mut st.slots[slot], mode);
+                let (mode, method) = st.devices.get(&c).map_or((PadKind::Xinput, PairMethod::Friend), |d| (d.mode, d.method));
+                self.attach_pad(st, slot, method, mode);
                 if let Some(d) = st.devices.get_mut(&c) {
                     d.slot = slot;
                     let _ = d.tx.send(ServerMsg::Slot { slot: slot as u8 + 1 });
@@ -679,8 +798,19 @@ impl Hub {
                     }
                 }
             }
-            Ok(())
-        })
+            // A posição antiga de cada aparelho repassado fica solta do outro lado (no modo dele,
+            // para não trocar o tipo do controle de lá). Posições de quem não é repassado não
+            // são tocadas: mandar algo nelas criaria um jogador fantasma no PC que transmite.
+            let released = |c: Option<u64>| c.and_then(|c| st.devices.get(&c)).filter(|d| relayable(d.method)).map(|d| d.mode);
+            if !st.relaying {
+                return Ok(Vec::new());
+            }
+            Ok([(from, released(Some(conn))), (to, released(other))].into_iter().filter_map(|(s, m)| m.map(|m| (s, m))).collect())
+        })?;
+        for released in moved {
+            self.relay_released(Some(released));
+        }
+        Ok(())
     }
 }
 
@@ -691,6 +821,31 @@ impl Hub {
 #[tauri::command]
 pub fn controllers_snapshot(hub: State<'_, Arc<Hub>>) -> HubSnapshot {
     hub.snapshot()
+}
+
+/// (v0.5.4) Mesmo nome de `RELAY_EVENT` em src/composables/useRelay.ts.
+pub const RELAY_EVENT: &str = "relay-input";
+
+/// (v0.5.4) Pacote de um celular pareado aqui, entregue ao player para ir pela transmissão.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayedPad {
+    /// 1 a 4: o slot do celular neste aparelho.
+    pub slot: u8,
+    /// Pacote de 16 bytes de `protocol.rs`, já validado.
+    pub packet: Vec<u8>,
+}
+
+/// (v0.5.4) O player liga o repasse enquanto está aberto (e desliga ao minimizar ou sair).
+#[tauri::command]
+pub fn controllers_relay(app: tauri::AppHandle, hub: State<'_, Arc<Hub>>, on: bool) {
+    use tauri::Emitter;
+    let sink = on.then(|| {
+        Arc::new(move |slot: u8, packet: [u8; PACKET_LEN]| {
+            let _ = app.emit(RELAY_EVENT, RelayedPad { slot, packet: packet.to_vec() });
+        }) as RelaySink
+    });
+    hub.set_relay(sink);
 }
 
 #[tauri::command]
@@ -1003,6 +1158,125 @@ mod tests {
         assert!(matches!(rx_old.try_recv(), Ok(ServerMsg::Kicked { .. })));
         hub.leave(old.conn_id); // não pode derrubar a conexão nova
         assert_eq!(occupant(&hub, 2).as_deref(), Some("a"));
+    }
+
+    type Relayed = Arc<std::sync::Mutex<Vec<(u8, [u8; PACKET_LEN])>>>;
+
+    fn sink() -> (RelaySink, Relayed) {
+        let got: Relayed = Default::default();
+        let g = got.clone();
+        (Arc::new(move |slot, p| g.lock().unwrap().push((slot, p))), got)
+    }
+
+    fn join_friend(hub: &Hub, id: &str) -> Joined {
+        let (tx, _rx) = unbounded_channel();
+        hub.join(
+            JoinRequest { credential: Credential::Approved, client_id: id.into(), name: id.into(), mode: PadKind::Xinput, link: LinkKind::Lan },
+            tx,
+        )
+        .unwrap()
+    }
+
+    /// (v0.5.4) REGRESSÃO do celular pela web ligado a um aparelho que assiste: os comandos dele
+    /// vão para a transmissão. Segurança: só celulares pareados aqui (QR/código) são repassados;
+    /// um amigo (Nick#ID) ou a manete de quem assiste a este PC nunca vira ponte para outro PC.
+    #[test]
+    fn relay_forwards_only_locally_paired_phones_and_frees_their_virtual_pads() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        let phone = join(&hub, Credential::Token(token), "phone").0.unwrap();
+        let friend = join_friend(&hub, "stream-abc-0");
+        assert_eq!(backend.plugged().len(), 2);
+
+        let (s, got) = sink();
+        hub.set_relay(Some(s));
+        // O celular fica sem controle virtual aqui (o jogo está no outro PC); o amigo continua.
+        assert_eq!(backend.plugged().len(), 1);
+        let snap = hub.snapshot();
+        let dev = |i: usize| snap.slots[i].device.clone().unwrap();
+        assert!(dev(0).relayed && !dev(0).virtual_pad);
+        assert!(!dev(1).relayed && dev(1).virtual_pad);
+
+        hub.apply_input(phone.conn_id, &packet(0, buttons::A));
+        hub.apply_input(friend.conn_id, &packet(0, buttons::B));
+        let sent = got.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "só o celular é repassado");
+        assert_eq!(sent[0].0, 1);
+        assert_eq!(InputPacket::decode(&sent[0].1).unwrap().state.buttons, buttons::A);
+        assert_eq!(backend.plugged()[0].state().buttons, buttons::B, "o amigo segue no controle local");
+
+        // Desligou (player fechado ou minimizado): solta tudo do outro lado e o controle volta.
+        hub.set_relay(None);
+        let sent = got.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        assert_eq!((sent[1].0, InputPacket::decode(&sent[1].1).unwrap().state), (1, PadState::default()));
+        assert_eq!(backend.plugged().len(), 2);
+        hub.apply_input(phone.conn_id, &packet(0, buttons::X));
+        assert_eq!(got.lock().unwrap().len(), 2, "sem repasse, nada sai");
+        assert!(!hub.snapshot().slots[0].device.clone().unwrap().relayed);
+    }
+
+    #[test]
+    fn relayed_packets_are_sanitized_and_leaving_releases_the_remote_slot() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        let (s, got) = sink();
+        hub.set_relay(Some(s));
+        // Entrou com o repasse já ligado: nenhum controle virtual local.
+        let phone = join(&hub, Credential::Token(token), "phone").0.unwrap();
+        assert!(backend.plugged().is_empty());
+
+        let mut raw = packet(0xFF, buttons::A | 0x0800);
+        raw[0] = 1;
+        hub.apply_input(phone.conn_id, &raw);
+        let forwarded = InputPacket::decode(&got.lock().unwrap()[0].1).unwrap();
+        assert_eq!(forwarded.flags, FLAG_PHYSICAL_GAMEPAD | FLAG_DINPUT, "flags desconhecidas zeradas");
+        assert_eq!(forwarded.state.buttons, buttons::A, "bit sem uso descartado");
+        // Pacote fora do formato não é repassado.
+        assert!(!hub.apply_input(phone.conn_id, &[1u8; 15]));
+        assert_eq!(got.lock().unwrap().len(), 1);
+
+        hub.leave(phone.conn_id);
+        let last = *got.lock().unwrap().last().unwrap();
+        assert_eq!((last.0, InputPacket::decode(&last.1).unwrap().state), (1, PadState::default()));
+    }
+
+    /// Mover jogadores com o repasse ligado solta só a posição antiga de quem é repassado, no
+    /// modo dele. Mover um amigo não manda nada (criaria um jogador fantasma do outro lado).
+    #[test]
+    fn moving_with_relay_releases_only_relayed_positions_in_their_mode() {
+        let (hub, _) = hub();
+        let token = hub.start_pairing();
+        join_mode(&hub, Credential::Token(token), "phone", PadKind::Dinput).0.unwrap(); // P1
+        join_friend(&hub, "friend"); // P2
+        let (s, got) = sink();
+        hub.set_relay(Some(s));
+        hub.move_to("friend", 3).unwrap();
+        assert!(got.lock().unwrap().is_empty(), "amigo não é repassado");
+        hub.move_to("phone", 4).unwrap();
+        let sent = got.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        let p = InputPacket::decode(&sent[0].1).unwrap();
+        assert_eq!((sent[0].0, p.state), (1, PadState::default()), "a posição antiga (P1) fica solta");
+        assert!(p.is_dinput(), "sem trocar o tipo do controle do outro lado");
+    }
+
+    /// Trocar XInput/D-Input com o repasse ligado não cria controles virtuais aqui, mas o modo
+    /// fica guardado e vale quando o repasse desliga.
+    #[test]
+    fn relayed_mode_switch_creates_no_local_pad_until_relay_ends() {
+        let (hub, backend) = hub();
+        let token = hub.start_pairing();
+        let (j, mut rx) = join(&hub, Credential::Token(token), "phone");
+        let j = j.unwrap();
+        let (s, _got) = sink();
+        hub.set_relay(Some(s));
+        let created = backend.handles().len();
+        hub.apply_input(j.conn_id, &packet(FLAG_DINPUT, 0));
+        assert_eq!(backend.handles().len(), created);
+        assert_eq!(rx.try_recv().unwrap(), ServerMsg::Mode { mode: PadKind::Dinput, pad_error: None });
+        hub.set_relay(None);
+        assert_eq!(backend.plugged()[0].kind, PadKind::Dinput);
     }
 
     #[test]

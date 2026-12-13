@@ -1,6 +1,6 @@
 [package]
 name = "play-together-anywhere"
-version = "0.5.3"
+version = "0.5.4"
 description = "Play Together Anywhere"
 edition = "2021"
 rust-version = "1.77"
@@ -31,6 +31,8 @@ local-ip-address = "0.6"
 bytes = "1"
 sha2 = "0.10"
 base64 = "0.22"
+# (v0.5.4) DEFLATE da oferta WebRTC no QR Code do convite (Rust puro, já usado pelo Tauri).
+miniz_oxide = "0.8"
 tokio-tungstenite = "0.24"
 webrtc = "0.14"
 # Streaming (v0.4.0): Opus em Rust puro (sem cmake) e H.264 pelo Media Foundation do Windows.

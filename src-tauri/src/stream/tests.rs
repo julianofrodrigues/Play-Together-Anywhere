@@ -212,6 +212,54 @@ fn viewer_bitrate_caps_lower_the_shared_rate_and_go_away_when_they_leave() {
     assert_eq!(media.video_bitrate(), base);
 }
 
+/// (v0.5.4) Taxa automática (perda na rede de um amigo) e largura pedida pela tela dele: o menor
+/// valor vale para todos, nunca acima da rota, e some quando ele sai.
+#[test]
+fn automatic_caps_and_requested_widths_are_shared_and_go_away_when_viewers_leave() {
+    let svc = service();
+    let lan = SendParams::for_route(LinkKind::Lan);
+    let media = MediaPipeline::new(lan);
+    {
+        let mut st = svc.lock();
+        let viewers = BTreeMap::from([(1, Viewer::invited(1)), (2, Viewer::invited(2))]);
+        st.broadcast = Some(Broadcast {
+            sid: 9,
+            source: "Tela inteira".into(),
+            base_bitrate: media.video_bitrate(),
+            media: media.clone(),
+            viewers,
+            phase: SendPhase::Live,
+            encoder: None,
+            warning: None,
+            next_gen: 3,
+            away: BTreeSet::new(),
+        });
+    }
+    // O Wi-Fi do tablet perde pacotes: a taxa de todos cai para o limite automático dele.
+    svc.set_viewer_auto_cap(9, 1, 1, Some(6_000_000));
+    assert_eq!(media.video_bitrate(), 6_000_000);
+    // (O painel mostra este valor como `autoBitrate`; aqui não há links, então confere o estado.)
+    assert_eq!(svc.lock().broadcast.as_ref().unwrap().viewers[&1].auto_cap, Some(6_000_000));
+    // Geração antiga é ignorada; valor absurdo é limitado ao mínimo.
+    svc.set_viewer_auto_cap(9, 2, 99, Some(1));
+    assert_eq!(media.video_bitrate(), 6_000_000);
+    svc.set_viewer_auto_cap(9, 2, 2, Some(1));
+    assert_eq!(media.video_bitrate(), MIN_VIEWER_BITRATE);
+    svc.set_viewer_auto_cap(9, 2, 2, None);
+    assert_eq!(media.video_bitrate(), 6_000_000, "a rede do segundo melhorou");
+
+    // A tela do celular pede 1280 px; um pedido acima da rota não sobe nada.
+    svc.set_viewer_width(9, 2, 2, Some(1280));
+    assert_eq!(media.max_width(), 1280);
+    svc.set_viewer_width(9, 1, 1, Some(99_999));
+    assert_eq!(media.max_width(), 1280, "vale o menor");
+    // Quem saiu não limita mais nada.
+    svc.set_viewer(9, 2, 2, ViewerPhase::Left, None);
+    assert_eq!(media.max_width(), lan.max_width);
+    svc.set_viewer(9, 1, 1, ViewerPhase::Left, None);
+    assert_eq!(media.video_bitrate(), lan.video_bitrate);
+}
+
 #[test]
 fn dismiss_only_removes_a_stream_we_already_left() {
     let svc = service();

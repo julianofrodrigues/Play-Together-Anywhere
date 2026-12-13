@@ -62,7 +62,10 @@ export function useStreamReceiver(o: ReceiverOptions) {
   let closed = false;
   const receivers: TunableReceiver[] = [];
 
-  /** Aplica o buffer do perfil a todas as trilhas (vídeo e áudio ficam sincronizados). */
+  /**
+   * Aplica o buffer do perfil a todas as trilhas. (v0.5.4) Desde que o PC manda o vídeo e o som
+   * em grupos separados, a imagem não espera mais o buffer do som (sem lip sync).
+   */
   function applyJitter(): void {
     const ms = Math.max(0, o.jitterMs());
     for (const r of receivers) {
@@ -130,9 +133,14 @@ export function useStreamReceiver(o: ReceiverOptions) {
 
   /** Envia um pacote de 16 bytes pela manete 0 do canal "input". */
   function sendPacket(packet: Uint8Array): boolean {
+    return sendPacketAt(0, packet);
+  }
+
+  /** (v0.5.4) Envia pela manete `index` (4 a 7: celulares repassados por este aparelho). */
+  function sendPacketAt(index: number, packet: Uint8Array): boolean {
     if (!input || input.readyState !== "open") return false;
     try {
-      input.send(inputMessage(0, packet));
+      input.send(inputMessage(index, packet));
       return true;
     } catch {
       return false;
@@ -323,6 +331,7 @@ export function useStreamReceiver(o: ReceiverOptions) {
     soundBlocked,
     inputOpen,
     sendPacket,
+    sendPacketAt,
     sendText,
     applyJitter,
     setAudio,

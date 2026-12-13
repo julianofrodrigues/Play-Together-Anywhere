@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { onUnmounted, ref } from "vue";
 import { BTN, type ButtonName, dpadMask, neutralLogical, newlyPressed, type PadLogical, stickVector } from "../../composables/touchPad";
+import { buttonLabel, type PadLayout } from "../../composables/padLayout";
 import { tap } from "../../composables/useHaptics";
+
+/**
+ * (v0.5.4) `layout`: "dinput" mostra os rótulos e símbolos do PlayStation (L1/L2, △ ○ ✕ □) e as
+ * cores do layout PlayStation, como na página do controle. Os bits enviados são os mesmos; o modo
+ * vai na flag do pacote (quem envia aplica `withLayout`).
+ */
+const props = withDefaults(defineProps<{ layout?: PadLayout }>(), { layout: "xinput" });
 
 /**
  * (v0.5.2) Controle virtual estilo Xbox completo, para o celular deitado.
@@ -139,6 +147,7 @@ defineExpose({ release });
   <section
     ref="root"
     class="touch-pad"
+    :data-layout="props.layout"
     aria-label="Controle virtual"
     @pointerdown="onDown"
     @pointermove="onMove"
@@ -148,12 +157,12 @@ defineExpose({ release });
     @contextmenu.prevent
   >
     <div class="shoulders shoulders--left">
-      <div class="tbtn trigger" data-trigger="lt">LT</div>
-      <div class="tbtn bumper" data-btn="LB">LB</div>
+      <div class="tbtn trigger" data-trigger="lt">{{ buttonLabel("LT", props.layout) }}</div>
+      <div class="tbtn bumper" data-btn="LB">{{ buttonLabel("LB", props.layout) }}</div>
     </div>
     <div class="shoulders shoulders--right">
-      <div class="tbtn bumper" data-btn="RB">RB</div>
-      <div class="tbtn trigger" data-trigger="rt">RT</div>
+      <div class="tbtn bumper" data-btn="RB">{{ buttonLabel("RB", props.layout) }}</div>
+      <div class="tbtn trigger" data-trigger="rt">{{ buttonLabel("RT", props.layout) }}</div>
     </div>
 
     <div class="zone zone--lstick">
@@ -176,12 +185,27 @@ defineExpose({ release });
       <div class="tbtn small" data-btn="START">☰ Start</div>
     </div>
 
+    <!-- Símbolos PS em SVG (os mesmos da página do controle): alinhados em qualquer fonte. -->
     <div class="zone zone--face">
       <div class="face">
-        <div class="tbtn face__y" data-btn="Y">Y</div>
-        <div class="tbtn face__x" data-btn="X">X</div>
-        <div class="tbtn face__b" data-btn="B">B</div>
-        <div class="tbtn face__a" data-btn="A">A</div>
+        <div class="tbtn face__y" data-btn="Y" aria-label="Y / Triângulo">
+          <svg v-if="props.layout === 'dinput'" class="glyph-ps" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.6 19 17.6H5Z" /></svg>
+          <template v-else>Y</template>
+        </div>
+        <div class="tbtn face__x" data-btn="X" aria-label="X / Quadrado">
+          <svg v-if="props.layout === 'dinput'" class="glyph-ps" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="6.4" y="6.4" width="11.2" height="11.2" />
+          </svg>
+          <template v-else>X</template>
+        </div>
+        <div class="tbtn face__b" data-btn="B" aria-label="B / Círculo">
+          <svg v-if="props.layout === 'dinput'" class="glyph-ps" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.3" /></svg>
+          <template v-else>B</template>
+        </div>
+        <div class="tbtn face__a" data-btn="A" aria-label="A / Xis">
+          <svg v-if="props.layout === 'dinput'" class="glyph-ps" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18" /></svg>
+          <template v-else>A</template>
+        </div>
       </div>
     </div>
 
@@ -215,6 +239,37 @@ defineExpose({ release });
   --face-x: #1d5fd1;
   --face-y: #9a6700;
   --control-border-width: 1.5px;
+}
+
+/* (v0.5.4) Layout PlayStation: as mesmas cores da página do controle (controller.css). */
+.touch-pad[data-layout="dinput"] {
+  --face-a: #6ea8ff; /* ✕ */
+  --face-b: #ff5a5f; /* ○ */
+  --face-x: #f472b6; /* □ */
+  --face-y: #38bdf8; /* △ */
+}
+
+/* No tema Claro, os destaques verdes do Xbox viram azul no layout PlayStation. */
+:global(html[data-theme="light-xbox360"]) .touch-pad[data-layout="dinput"] {
+  --accent: #0b5cc4;
+  --accent-bright: #2b7de9;
+  --border-strong: #0b5cc4;
+  --face-a: #1d5fd1;
+  --face-b: #b3261e;
+  --face-x: #b8327a;
+  --face-y: #0369a1;
+}
+
+.glyph-ps {
+  display: block;
+  width: 62%;
+  height: 62%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
 }
 
 .zone,
@@ -255,14 +310,19 @@ defineExpose({ release });
 .shoulders--right {
   right: max(8px, env(safe-area-inset-right));
 }
+/*
+ * (v0.5.4) Botões cerca de 15% menores que na v0.5.2: mais imagem livre no Remote Play, com a
+ * mesma opacidade. Select, Home e Start foram para o topo (abaixo da barra), deixando o centro
+ * da tela limpo.
+ */
 .trigger,
 .bumper {
-  width: 17vmin;
-  height: 12vmin;
-  font-size: 4vmin;
+  width: 15vmin;
+  height: 10.5vmin;
+  font-size: 3.6vmin;
 }
 .trigger {
-  border-radius: 6vmin 6vmin 2vmin 2vmin;
+  border-radius: 5vmin 5vmin 2vmin 2vmin;
 }
 .bumper {
   border-radius: 2vmin;
@@ -270,8 +330,8 @@ defineExpose({ release });
 
 .stick {
   position: relative;
-  width: 36vmin;
-  height: 36vmin;
+  width: 31vmin;
+  height: 31vmin;
   border-radius: 50%;
   background: radial-gradient(circle, var(--surface-raised) 0 55%, var(--surface) 56%);
   border: var(--control-border-width) solid var(--border-strong);
@@ -282,9 +342,9 @@ defineExpose({ release });
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 15vmin;
-  height: 15vmin;
-  margin: -7.5vmin 0 0 -7.5vmin;
+  width: 13vmin;
+  height: 13vmin;
+  margin: -6.5vmin 0 0 -6.5vmin;
   border-radius: 50%;
   background: var(--surface);
   border: 2px solid var(--accent-bright);
@@ -293,17 +353,17 @@ defineExpose({ release });
 }
 
 .small {
-  min-width: 10vmin;
-  height: 8vmin;
-  padding: 0 2vmin;
-  font-size: 3.2vmin;
-  border-radius: 4vmin;
+  min-width: 9vmin;
+  height: 7vmin;
+  padding: 0 1.8vmin;
+  font-size: 2.9vmin;
+  border-radius: 3.5vmin;
 }
 
 .home {
-  width: 12vmin;
-  height: 12vmin;
-  font-size: 3vmin;
+  width: 9vmin;
+  height: 9vmin;
+  font-size: 2.5vmin;
   border-radius: 50%;
   color: var(--accent-bright);
 }
@@ -328,17 +388,18 @@ defineExpose({ release });
   right: max(4vw, env(safe-area-inset-right));
   top: 18vh;
 }
+/* (v0.5.4) No topo, logo abaixo da barra (tela de controle) ou do indicador (Remote Play). */
 .zone--center {
   left: 50%;
-  top: 30vh;
+  top: calc(max(6px, env(safe-area-inset-top)) + 40px);
   transform: translateX(-50%);
-  gap: 3vmin;
+  gap: 2.5vmin;
 }
 
 .dpad {
   position: relative;
-  width: 32vmin;
-  height: 32vmin;
+  width: 27vmin;
+  height: 27vmin;
 }
 .dpad span {
   position: absolute;
@@ -367,33 +428,33 @@ defineExpose({ release });
 
 .face {
   position: relative;
-  width: 40vmin;
-  height: 40vmin;
+  width: 34vmin;
+  height: 34vmin;
 }
 .face .tbtn {
   position: absolute;
-  width: 14vmin;
-  height: 14vmin;
-  font-size: 5.5vmin;
+  width: 12vmin;
+  height: 12vmin;
+  font-size: 4.8vmin;
   border-radius: 50%;
 }
 .face__y {
   top: 0;
-  left: 13vmin;
+  left: 11vmin;
   color: var(--face-y);
 }
 .face__a {
   bottom: 0;
-  left: 13vmin;
+  left: 11vmin;
   color: var(--face-a);
 }
 .face__x {
-  top: 13vmin;
+  top: 11vmin;
   left: 0;
   color: var(--face-x);
 }
 .face__b {
-  top: 13vmin;
+  top: 11vmin;
   right: 0;
   color: var(--face-b);
 }

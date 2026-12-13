@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import type { PublicIdentity } from "../types";
 import ThemeToggle from "../components/ThemeToggle.vue";
 import ServerStatusCard from "../components/ServerStatusCard.vue";
@@ -45,14 +45,48 @@ watch(incoming, (inc) => {
 const setup = ref<InstanceType<typeof StreamSetupDialog> | null>(null);
 
 /**
- * (v0.5.2) Celular: ao entrar na sala de um amigo, a tela de controle abre sozinha. Ela pode ser
- * fechada (a conexão continua) e reaberta pelo painel da sala. No Desktop nada disso existe.
+ * (v0.5.4) Celular: ao entrar na sala de um amigo, o app fica no lobby. O usuário escolhe no
+ * painel da sala entre **Jogar com a tela** (Remote Play, se o PC estiver transmitindo) e **Usar
+ * só como controle**. Antes (v0.5.2) a tela de controle abria sozinha. A sessão de controle
+ * (manete nativa, tela bloqueada) continua ligada à conexão, não à tela aberta.
  */
 const controllerOpen = ref(false);
 if (isMobile) {
   useControllerSession(friend.status, friend.connected);
-  watch(friend.connected, (isConnected) => (controllerOpen.value = isConnected), { immediate: true });
+  watch(friend.connected, (isConnected) => {
+    if (!isConnected) controllerOpen.value = false;
+  });
 }
+
+/** (v0.5.4) Há uma transmissão para este aparelho (nova, ou deixada para voltar depois). */
+const canPlay = computed(() => incoming.value !== null);
+
+/** (v0.5.4) "Jogar com a tela": abre o player, ou pede a conexão de novo se você tinha saído. */
+function playWithScreen(): void {
+  const inc = incoming.value;
+  if (!inc) return;
+  controllerOpen.value = false;
+  // Oferta nova: abre direto. Já usada (saiu, ou o player fechou): pede uma conexão nova, e o
+  // player abre sozinho quando ela chegar (`incoming.rejoin`).
+  if (inc.phase === "offered") viewer.value = "open";
+  else void stream.rejoin(inc.sid);
+}
+
+/**
+ * (v0.5.4) Sem barra de rolagem enquanto a transmissão (ou a tela de controle) ocupa a tela:
+ * em telas menores, como a de um notebook, ela aparecia na lateral por cima do jogo.
+ */
+const fullscreenView = computed(
+  () => (viewer.value === "open" && incoming.value !== null && incoming.value.phase !== "left") || (isMobile && controllerOpen.value),
+);
+watch(
+  fullscreenView,
+  (on) => {
+    document.documentElement.classList.toggle("is-streaming", on);
+  },
+  { immediate: true },
+);
+onUnmounted(() => document.documentElement.classList.remove("is-streaming"));
 </script>
 
 <template>
@@ -103,7 +137,9 @@ if (isMobile) {
         @leave="friend.leave"
         @reconnect="friend.reconnect"
         @forget="friend.forget"
+        :can-play="canPlay"
         @open-controller="controllerOpen = true"
+        @play="playWithScreen"
       />
     </div>
 

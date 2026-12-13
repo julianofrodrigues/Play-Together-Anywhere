@@ -6,14 +6,24 @@
 //! existe em todo Windows 10 e 11.
 //!
 //! Configuração para baixa latência: perfil Baseline (sem quadros B), taxa
-//! constante (CBR), `AVLowLatencyMode` ligado e um quadro-chave a cada 2 s ou
-//! quando o receptor pede (perda de pacotes).
+//! constante (CBR), `AVLowLatencyMode` ligado e um quadro-chave a cada
+//! `GOP_SECONDS` ou quando o receptor pede (perda de pacotes).
+//!
+//! (v0.5.4) Buffer de taxa (VBV) de poucos quadros (`vbv_bits`), para o
+//! quadro-chave não sair como uma rajada enorme, e pedidos de quadro-chave
+//! limitados a um a cada 500 ms (`KeyframeGate`).
 
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use super::congestion::KeyframeGate;
+use super::mailbox::Mailbox;
+use super::media::{vbv_bits, GOP_SECONDS};
+
+type Receiver<T> = Mailbox<T>;
 
 use windows::core::{Interface, PWSTR};
 use windows::Win32::Foundation::VARIANT_BOOL;
@@ -104,6 +114,8 @@ struct Encoder {
     fps: u32,
     bitrate: u32,
     sequence_header: Vec<u8>,
+    /// (v0.5.4) Limita os quadros-chave pedidos pelos receptores.
+    keyframes: KeyframeGate,
 }
 
 /// Lista os MFTs de codificação H.264 (hardware ou software).
@@ -156,8 +168,10 @@ impl Encoder {
             let _ = api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &variant_u32(eAVEncCommonRateControlMode_CBR.0 as u32));
             let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(p.bitrate));
             let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &variant_bool(true));
-            let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant_u32(p.fps * 2));
+            let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant_u32(p.fps * GOP_SECONDS));
             let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &variant_u32(0));
+            // (v0.5.4) VBV curto: quadros (e quadros-chave) sem rajadas que estouram o Wi-Fi.
+            let _ = api.SetValue(&CODECAPI_AVEncCommonBufferSize, &variant_u32(vbv_bits(p.bitrate, p.fps)));
         };
         if let Some(api) = &codec {
             tune(api);
@@ -203,8 +217,17 @@ impl Encoder {
             tune(api);
         }
 
-        let mut enc =
-            Self { mft, events, codec, width, height, fps: p.fps, bitrate: p.bitrate, sequence_header: Vec::new() };
+        let mut enc = Self {
+            mft,
+            events,
+            codec,
+            width,
+            height,
+            fps: p.fps,
+            bitrate: p.bitrate,
+            sequence_header: Vec::new(),
+            keyframes: KeyframeGate::default(),
+        };
         enc.read_sequence_header();
         enc.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0).ok();
         enc.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| err("Início do codificador", e))?;
@@ -227,13 +250,16 @@ impl Encoder {
     /// Antes de cada quadro: quadro-chave pedido pelo receptor e troca de taxa.
     unsafe fn before_frame(&mut self, force_key: &AtomicBool, live_bitrate: &AtomicU32) {
         let Some(api) = &self.codec else { return };
-        if force_key.swap(false, Ordering::Relaxed) {
+        // (v0.5.4) Um pedido dentro do intervalo mínimo fica pendente (não se perde).
+        if self.keyframes.allow(force_key.load(Ordering::Relaxed), Instant::now()) {
+            force_key.store(false, Ordering::Relaxed);
             let _ = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_u32(1));
         }
         let want = live_bitrate.load(Ordering::Relaxed);
         if want >= 100_000 && want != self.bitrate {
             self.bitrate = want;
             let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(want));
+            let _ = api.SetValue(&CODECAPI_AVEncCommonBufferSize, &variant_u32(vbv_bits(want, self.fps)));
         }
     }
 
@@ -296,6 +322,10 @@ impl Encoder {
         let mut data = std::slice::from_raw_parts(p, len as usize).to_vec();
         let _ = buf.Unlock();
         let key = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
+        if key {
+            // Quadro-chave do GOP também conta para o intervalo mínimo.
+            self.keyframes.mark(Instant::now());
+        }
         if key && !self.sequence_header.is_empty() && !has_sps(&data) {
             let mut v = self.sequence_header.clone();
             v.extend_from_slice(&data);
@@ -343,7 +373,7 @@ fn open_encoder(width: u32, height: u32, p: EncoderParams) -> Result<(Encoder, E
 /// entrou numa transmissão da rede local): o codificador ajusta sem reiniciar.
 pub fn run(
     p: EncoderParams,
-    frames: Receiver<RawFrame>,
+    frames: &Receiver<RawFrame>,
     force_key: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     live_bitrate: Arc<AtomicU32>,
@@ -368,7 +398,7 @@ pub fn run(
             on_info(&info, first.width, first.height);
             pending = Some(first);
             // `pending` volta preenchido quando chega um quadro de outro tamanho.
-            match encode_loop(&mut enc, &frames, &force_key, &stop, &live_bitrate, &mut pending, &mut emit)? {
+            match encode_loop(&mut enc, frames, &force_key, &stop, &live_bitrate, &mut pending, &mut emit)? {
                 LoopEnd::Stop => return Ok(()),
                 LoopEnd::Resize => unsafe {
                     let _ = enc.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -489,7 +519,8 @@ mod tests {
     /// (GPU, ou software se não houver) e confere que sai H.264 válido.
     #[test]
     fn encodes_real_frames_to_h264() {
-        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let rx = Arc::new(Mailbox::new());
+        let tx = rx.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let key = Arc::new(AtomicBool::new(false));
         let out = Arc::new(std::sync::Mutex::new(Vec::<EncodedFrame>::new()));
@@ -497,7 +528,7 @@ mod tests {
         let st = stop.clone();
         let h = std::thread::spawn(move || {
             let live = Arc::new(AtomicU32::new(2_000_000));
-            run(EncoderParams { fps: 30, bitrate: 2_000_000 }, rx, key, st, live, |_, _, _| {}, move |f| sink.lock().unwrap().push(f))
+            run(EncoderParams { fps: 30, bitrate: 2_000_000 }, &rx, key, st, live, |_, _, _| {}, move |f| sink.lock().unwrap().push(f))
         });
         let (w, hgt) = (320u32, 240u32);
         for i in 0..30i64 {
@@ -505,7 +536,13 @@ mod tests {
             for (j, b) in data.iter_mut().enumerate().take((w * hgt) as usize) {
                 *b = ((j as i64 + i * 7) % 220 + 16) as u8;
             }
-            tx.send(RawFrame { data, width: w, height: hgt, time: i * 333_333 }).unwrap();
+            tx.put(RawFrame { data, width: w, height: hgt, time: i * 333_333 }).unwrap_or_else(|_| panic!("caixa fechada"));
+            // (v0.5.4) A caixa guarda só o quadro mais novo: espera o codificador pegar este
+            // antes do próximo (como a captura real, que entrega no ritmo dos FPS).
+            let wait = std::time::Instant::now() + Duration::from_secs(2);
+            while !tx.is_empty() && std::time::Instant::now() < wait {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(10);

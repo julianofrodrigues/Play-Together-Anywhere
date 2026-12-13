@@ -45,6 +45,8 @@ export interface ControllerDevice {
   virtualPad: boolean;
   padError: string | null;
   xinputIndex: number | null;
+  /** (v0.5.4) Os comandos deste celular vão para a transmissão que este aparelho assiste. */
+  relayed?: boolean;
 }
 
 export interface PlayerSlot {
@@ -104,6 +106,11 @@ export interface PeersSnapshot {
 export interface InviteInfo {
   link: string;
   qrSvg: string | null;
+  /**
+   * (v0.5.4) "full" = o QR Code vale para rede local e Internet; "lan" = para caber no QR Code
+   * a oferta da Internet ficou de fora (o link copiado continua completo).
+   */
+  qrScope?: "full" | "lan";
   hint: string;
   expiresAt: number;
   /** O convite permite conexão pela Internet (tem oferta WebRTC). */
@@ -143,6 +150,10 @@ export interface StreamViewer {
   note: string | null;
   /** (v0.5.3) Limite de taxa pedido por este amigo (perfil do Remote Play), em bit/s. */
   maxBitrate?: number | null;
+  /** (v0.5.4) Limite automático pela perda que a rede deste amigo relata, em bit/s. */
+  autoBitrate?: number | null;
+  /** (v0.5.4) Largura máxima de imagem pedida por este amigo (tela do celular), em pixels. */
+  maxWidth?: number | null;
 }
 
 /** Espelha `OutgoingView` em src-tauri/src/stream/mod.rs: a sua transmissão. */

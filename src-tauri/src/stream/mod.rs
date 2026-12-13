@@ -11,7 +11,7 @@
 //!    inteira) e **para quem** (um ou mais amigos conectados). A imagem é
 //!    capturada e codificada uma vez (`media.rs`), e cada amigo recebe uma
 //!    conexão WebRTC própria (`sender.rs`) com um `streamOffer`.
-//! 2. No PC de cada amigo aparece **Assistir / Recusar**. Ao assistir, o player
+//! 2. No PC de cada amigo aparece **Jogar / Recusar**. Ao aceitar, o player
 //!    (WebView2, que decodifica H.264 na GPU) responde com `streamAnswer`.
 //! 3. As manetes de quem assiste voltam pelo canal "input" da conexão dele.
 //! 4. Quem assiste pode sair (`streamLeave`) e voltar (`streamJoin`) enquanto
@@ -21,9 +21,11 @@
 mod audio_win;
 #[cfg(windows)]
 mod capture_win;
+pub mod congestion;
 pub mod convert;
 #[cfg(windows)]
 mod encoder_win;
+pub mod mailbox;
 pub mod media;
 pub mod opus;
 pub mod pacer;
@@ -172,6 +174,10 @@ pub struct ViewerView {
     pub note: Option<String>,
     /// (v0.5.3) Limite de taxa pedido por este amigo (perfil do Remote Play), em bit/s.
     pub max_bitrate: Option<u32>,
+    /// (v0.5.4) Limite automático pela perda que a rede deste amigo relata, em bit/s.
+    pub auto_bitrate: Option<u32>,
+    /// (v0.5.4) Largura máxima de imagem pedida por este amigo (tela do celular), em pixels.
+    pub max_width: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -267,11 +273,30 @@ struct Viewer {
     /// (v0.5.3) Limite de taxa pedido por este amigo e quando ele mudou pela última vez.
     cap: Option<u32>,
     cap_at: Option<Instant>,
+    /// (v0.5.4) Limite automático pela perda relatada pelo receptor (RTCP).
+    auto_cap: Option<u32>,
+    /// (v0.5.4) Largura máxima pedida por este amigo e quando mudou pela última vez.
+    max_width: Option<u32>,
+    width_at: Option<Instant>,
 }
 
 impl Viewer {
     fn invited(gen: u64) -> Self {
-        Self { phase: ViewerPhase::Invited, conn: None, gen, note: None, cap: None, cap_at: None }
+        Self {
+            phase: ViewerPhase::Invited,
+            conn: None,
+            gen,
+            note: None,
+            cap: None,
+            cap_at: None,
+            auto_cap: None,
+            max_width: None,
+            width_at: None,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.phase != ViewerPhase::Left
     }
 }
 
@@ -294,12 +319,17 @@ struct Broadcast {
 
 impl Broadcast {
     /// (v0.5.3) Reaplica a taxa de vídeo depois de mudar a rota ou o limite de alguém.
+    ///
+    /// (v0.5.4) Também os limites automáticos (perda na rede de cada amigo) e a largura máxima.
     fn apply_bitrate(&self) {
-        let caps = self.viewers.values().filter(|v| v.phase != ViewerPhase::Left).filter_map(|v| v.cap);
+        let active = || self.viewers.values().filter(|v| v.active());
+        let caps = active().flat_map(|v| [v.cap, v.auto_cap]).flatten();
         let bps = effective_bitrate(self.base_bitrate, caps);
         if self.media.video_bitrate() != bps {
             self.media.set_video_bitrate(bps);
         }
+        // Sem pedidos, `u32::MAX` volta para a largura da rota (`set_max_width` limita).
+        self.media.set_max_width(active().filter_map(|v| v.max_width).fold(u32::MAX, u32::min));
     }
 }
 
@@ -429,7 +459,16 @@ impl StreamService {
                     .iter()
                     .filter_map(|(id, v)| {
                         let (peer, route) = peer_of(id)?;
-                        Some(ViewerView { link_id: *id, peer, route, phase: v.phase, note: v.note.clone(), max_bitrate: v.cap })
+                        Some(ViewerView {
+                            link_id: *id,
+                            peer,
+                            route,
+                            phase: v.phase,
+                            note: v.note.clone(),
+                            max_bitrate: v.cap,
+                            auto_bitrate: v.auto_cap,
+                            max_width: v.max_width,
+                        })
                     })
                     .collect(),
             }),
@@ -689,7 +728,10 @@ impl StreamService {
             v.note = note;
             let stale = if phase == ViewerPhase::Left {
                 // (v0.5.3) Quem saiu não limita mais a taxa dos outros.
+                // (v0.5.4) Nem a resolução, nem o limite automático da rede dele.
                 v.cap = None;
+                v.auto_cap = None;
+                v.max_width = None;
                 v.conn.take()
             } else {
                 None
@@ -724,6 +766,51 @@ impl StreamService {
         }
     }
 
+    /// (v0.5.4) Largura máxima pedida por quem assiste. Mesmas regras do limite de taxa: só a
+    /// conexão atual, no máximo uma mudança a cada `VIEWER_BITRATE_INTERVAL`, e nunca acima
+    /// da largura da rota (quem assiste só consegue **baixar** a resolução).
+    fn set_viewer_width(&self, sid: u32, link_id: u64, gen: u64, px: Option<u32>) {
+        let px = px.map(|p| p.clamp(sender::MIN_VIEWER_WIDTH, sender::MAX_VIEWER_WIDTH));
+        let changed = {
+            let mut st = self.lock();
+            let Some(b) = st.broadcast.as_mut().filter(|b| b.sid == sid) else { return };
+            let Some(v) = b.viewers.get_mut(&link_id).filter(|v| v.gen == gen && v.active()) else { return };
+            let now = Instant::now();
+            if v.max_width == px || v.width_at.is_some_and(|t| now.duration_since(t) < VIEWER_BITRATE_INTERVAL) {
+                false
+            } else {
+                v.max_width = px;
+                v.width_at = Some(now);
+                b.apply_bitrate();
+                true
+            }
+        };
+        if changed {
+            self.publish();
+        }
+    }
+
+    /// (v0.5.4) Limite automático calculado pela perda que o receptor relata (`LossController`).
+    /// Não vem de texto enviado por quem assiste: só dos relatórios RTCP da conexão dele.
+    fn set_viewer_auto_cap(&self, sid: u32, link_id: u64, gen: u64, cap: Option<u32>) {
+        let cap = cap.map(|c| c.clamp(MIN_VIEWER_BITRATE, MAX_VIEWER_BITRATE));
+        let changed = {
+            let mut st = self.lock();
+            let Some(b) = st.broadcast.as_mut().filter(|b| b.sid == sid) else { return };
+            let Some(v) = b.viewers.get_mut(&link_id).filter(|v| v.gen == gen && v.active()) else { return };
+            if v.auto_cap == cap {
+                false
+            } else {
+                v.auto_cap = cap;
+                b.apply_bitrate();
+                true
+            }
+        };
+        if changed {
+            self.publish();
+        }
+    }
+
     fn on_viewer_event(&self, sid: u32, link_id: u64, gen: u64, ev: ViewerEvent) {
         let stale = match ev {
             ViewerEvent::Connected => self.set_viewer(sid, link_id, gen, ViewerPhase::Watching, None),
@@ -745,6 +832,14 @@ impl StreamService {
             }
             ViewerEvent::MaxBitrate(cap) => {
                 self.set_viewer_cap(sid, link_id, gen, cap);
+                None
+            }
+            ViewerEvent::MaxWidth(px) => {
+                self.set_viewer_width(sid, link_id, gen, px);
+                None
+            }
+            ViewerEvent::Congestion(cap) => {
+                self.set_viewer_auto_cap(sid, link_id, gen, cap);
                 None
             }
         };

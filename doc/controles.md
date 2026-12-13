@@ -88,6 +88,15 @@ Se o mesmo `cid` entra de novo (outra aba, reconexão rápida), a conexão antig
 - `controller_move(id, slot)`: se o slot de destino estiver ocupado, os dois aparelhos trocam. Cada celular afetado recebe `{"type":"slot","slot":N}`. As chaves de retomada são atualizadas para o slot novo.
 - `controller_disconnect(id)`: o celular recebe `kicked` ("Desconectado pelo PC.") e a chave de retomada é revogada.
 
+## Repasse para a transmissão (v0.5.4)
+
+Quando este aparelho **assiste** a uma transmissão (player aberto e não minimizado), os celulares pareados nele pela página do controle (QR Code ou código) jogam no PC que transmite:
+
+- `Hub::set_relay` tira o controle virtual local desses slots (o painel **Jogadores** mostra **📺 Na transmissão**) e manda cada pacote, já validado, para o player pelo evento `relay-input`. O player envia pelo canal `input` como manete 4 a 7.
+- Trocar XInput/D-Input continua funcionando: o modo fica guardado e o PC que transmite troca o controle virtual de lá.
+- Mover ou desconectar um celular repassado manda um pacote neutro para a posição antiga dele do outro lado, no modo dele (XInput/D-Input), para não trocar o tipo do controle de lá. Mover um amigo não manda nada (criaria um jogador fantasma no PC que transmite). Desligar o repasse (minimizar, sair, cair) também solta tudo, e os controles virtuais locais voltam.
+- **Nunca são repassados:** amigos que entraram por Nick#ID e manetes que chegaram por uma transmissão para este aparelho. Assim não há laços (A assiste B, que assiste A) e ninguém de fora usa este aparelho como ponte para mandar comandos ao PC de um terceiro.
+
 ## Origem da entrada
 
 O bit 0 de `flags` indica manete física. O Hub registra isso como `source` (`touch` ou `gamepad`) e o painel mostra o selo correspondente.

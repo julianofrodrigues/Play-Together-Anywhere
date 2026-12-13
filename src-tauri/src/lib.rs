@@ -143,6 +143,7 @@ pub fn run() {
             controllers::controllers_snapshot,
             controllers::controller_disconnect,
             controllers::controller_move,
+            controllers::controllers_relay,
             peers::invite_create,
             peers::invite_cancel,
             peers::invite_submit_answer,
@@ -168,6 +169,7 @@ pub fn run() {
             stream::stream_viewer_dismiss,
             stream::stream_clear_notice,
             native_pad::native_pad_forward,
+            native_pad::native_pad_layout,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao montar o Play Together Anywhere")

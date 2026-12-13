@@ -24,9 +24,40 @@ fn chroma(r: i32, g: i32, b: i32) -> (u8, u8) {
     (u.clamp(0, 255) as u8, v.clamp(0, 255) as u8)
 }
 
+/// (v0.5.4) Abaixo deste número de pixels a conversão roda numa thread só (dividir não compensa).
+pub const PARALLEL_MIN_PIXELS: usize = 640 * 360;
+/// (v0.5.4) Máximo de threads da conversão. A captura e o codificador também precisam de CPU.
+pub const MAX_CONVERT_THREADS: usize = 4;
+
+/// Threads usadas para uma imagem de `pixels` pixels de saída.
+pub fn convert_threads(pixels: usize) -> usize {
+    if pixels < PARALLEL_MIN_PIXELS {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, MAX_CONVERT_THREADS)
+}
+
 /// Converte `src` (BGRA, `pitch` bytes por linha) para NV12 em `out`.
 /// Devolve o tamanho da imagem gerada. `out` é redimensionado conforme preciso.
+///
+/// (v0.5.4) Em imagens grandes, a conversão é dividida em faixas de linhas, uma por thread
+/// (`convert_threads`). Em 1080p ela era o passo mais lento da captura na CPU de um notebook
+/// e segurava os FPS de quem transmite.
 pub fn bgra_to_nv12(src: &[u8], pitch: usize, src_w: u32, src_h: u32, scale: u32, out: &mut Vec<u8>) -> (u32, u32) {
+    let (w, h) = output_size(src_w, src_h, scale.clamp(1, 2));
+    bgra_to_nv12_threads(src, pitch, src_w, src_h, scale, out, convert_threads(w as usize * h as usize))
+}
+
+/// `bgra_to_nv12` com o número de threads explícito (os testes comparam 1 com várias).
+pub fn bgra_to_nv12_threads(
+    src: &[u8],
+    pitch: usize,
+    src_w: u32,
+    src_h: u32,
+    scale: u32,
+    out: &mut Vec<u8>,
+    threads: usize,
+) -> (u32, u32) {
     let scale = scale.clamp(1, 2) as usize;
     let (w, h) = output_size(src_w, src_h, scale as u32);
     let (wu, hu) = (w as usize, h as usize);
@@ -35,7 +66,26 @@ pub fn bgra_to_nv12(src: &[u8], pitch: usize, src_w: u32, src_h: u32, scale: u32
         return (0, 0);
     }
     let (y_plane, uv_plane) = out.split_at_mut(wu * hu);
+    // Faixas com número par de linhas (cada linha de cor cobre duas de luminância).
+    let pairs = hu / 2;
+    let threads = threads.clamp(1, pairs.max(1));
+    if threads == 1 {
+        convert_band(src, pitch, scale, wu, y_plane, uv_plane, 0);
+        return (w, h);
+    }
+    let pairs_per_band = pairs.div_ceil(threads);
+    std::thread::scope(|s| {
+        let bands = y_plane.chunks_mut(pairs_per_band * 2 * wu).zip(uv_plane.chunks_mut(pairs_per_band * wu));
+        for (i, (y_rows, uv_rows)) in bands.enumerate() {
+            s.spawn(move || convert_band(src, pitch, scale, wu, y_rows, uv_rows, i * pairs_per_band * 2));
+        }
+    });
+    (w, h)
+}
 
+/// Converte as linhas de saída `y0 .. y0 + y_rows.len() / wu` (número par de linhas).
+fn convert_band(src: &[u8], pitch: usize, scale: usize, wu: usize, y_plane: &mut [u8], uv_plane: &mut [u8], y0: usize) {
+    let rows = y_plane.len() / wu;
     // Lê um pixel de saída (média 2x2 quando reduzindo).
     let px = |x: usize, y: usize| -> (i32, i32, i32) {
         if scale == 1 {
@@ -51,14 +101,15 @@ pub fn bgra_to_nv12(src: &[u8], pitch: usize, src_w: u32, src_h: u32, scale: u32
         }
     };
 
-    for y in (0..hu).step_by(2) {
+    for y in (0..rows).step_by(2) {
         let (row0, row1) = y_plane[y * wu..(y + 2) * wu].split_at_mut(wu);
         let uv_row = &mut uv_plane[(y / 2) * wu..(y / 2 + 1) * wu];
+        let sy = y0 + y;
         for x in (0..wu).step_by(2) {
-            let p00 = px(x, y);
-            let p01 = px(x + 1, y);
-            let p10 = px(x, y + 1);
-            let p11 = px(x + 1, y + 1);
+            let p00 = px(x, sy);
+            let p01 = px(x + 1, sy);
+            let p10 = px(x, sy + 1);
+            let p11 = px(x + 1, sy + 1);
             row0[x] = luma(p00.0, p00.1, p00.2);
             row0[x + 1] = luma(p01.0, p01.1, p01.2);
             row1[x] = luma(p10.0, p10.1, p10.2);
@@ -71,7 +122,6 @@ pub fn bgra_to_nv12(src: &[u8], pitch: usize, src_w: u32, src_h: u32, scale: u32
             uv_row[x + 1] = v;
         }
     }
-    (w, h)
 }
 
 /// (v0.4.3) `true` se a imagem NV12 é toda preta.
@@ -173,6 +223,30 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(bgra_to_nv12(&src, pitch, 4, 4, 2, &mut out), (2, 2));
         assert_eq!(&out[..4], &[235, 235, 16, 16]);
+    }
+
+    /// (v0.5.4) A conversão em várias threads dá exatamente o mesmo resultado que em uma.
+    #[test]
+    fn parallel_conversion_matches_the_single_thread_result() {
+        // Tamanhos com sobra de linhas (faixas desiguais) e pitch maior que a largura.
+        for (w, h, scale) in [(640u32, 362u32, 1u32), (1366, 768, 1), (1282, 722, 2), (8, 6, 1)] {
+            let pitch = w as usize * 4 + 64;
+            let src: Vec<u8> = (0..pitch * h as usize).map(|i| (i * 37 % 251) as u8).collect();
+            let (mut one, mut many) = (Vec::new(), Vec::new());
+            let a = bgra_to_nv12_threads(&src, pitch, w, h, scale, &mut one, 1);
+            for threads in [2, 3, 4, 7] {
+                let b = bgra_to_nv12_threads(&src, pitch, w, h, scale, &mut many, threads);
+                assert_eq!(a, b);
+                assert!(one == many, "{w}x{h} escala {scale} com {threads} threads");
+            }
+        }
+    }
+
+    #[test]
+    fn small_frames_stay_on_one_thread() {
+        assert_eq!(convert_threads(320 * 240), 1);
+        let big = convert_threads(1920 * 1080);
+        assert!((1..=MAX_CONVERT_THREADS).contains(&big));
     }
 
     #[test]

@@ -7,8 +7,8 @@ cd src-tauri
 cargo test          # testes do backend
 cd ..
 npm run test:friend       # pacote de entrada do cliente de amigo (Node 22.18+)
-npm run test:stream       # métricas e canal de manetes do player de transmissão (Node 22.18+)
-npm run test:mobile       # Deep Links, plataforma, controle de toque e Remote Play (v0.5.3)
+npm run test:stream       # métricas, canal de manetes e repasse dos celulares (v0.5.4) (Node 22.18+)
+npm run test:mobile       # Deep Links, plataforma, controle de toque, Remote Play e layout XInput/D-Input (v0.5.4)
 npx vue-tsc --noEmit   # verificação de tipos do frontend (também: npm run typecheck)
 npm run test:controller   # página do celular num navegador real (Node 22+ e Chrome/Edge/Chromium)
 ```
@@ -22,7 +22,44 @@ cd src-tauri
 cargo test stream::tests::end_to_end -- --ignored --nocapture
 ```
 
-## Último resultado verificado (v0.5.3)
+## Último resultado verificado (v0.5.4)
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test --lib` (Windows) | 151 testes: **150 passaram**, 1 ignorado (ponta a ponta). Antes das mudanças: 126 passavam. Novos abaixo |
+| `cargo test --lib end_to_end -- --ignored` | **Passou**: captura real da tela (1920×1080), Intel Quick Sync, caixa de 1 quadro, conversão em várias threads e dois receptores WebRTC recebendo vídeo e som, cada um com a própria manete. Tudo chegou em 1,7 s |
+| `node --test` (sem o navegador) | **94 testes, 94 passaram** (`friend-packet`, `friend-packet-043`, `deep-link`, `platform`, `touch-pad`, `remote-play`, `pad-layout`, `stream-metrics`, `relay`, `gamepad-map`) |
+| `node --test tests/controller-ui.test.mjs` | 35 de 39 nesta rodada (antes: 38 de 39). As falhas mudam a cada rodada (tempo esgotado em calibração e "Agora solte."). A página do controle, o `tokens.css` e o teste **não mudaram** nesta versão (`git diff` vazio nesses arquivos): é a sensibilidade a tempo desta máquina já registrada na v0.5.3 |
+| `npx vue-tsc --noEmit` | Sem erros |
+| `cargo clippy --lib` | Só os avisos anteriores à v0.5.4; os dois avisos de código novo (métodos usados só nos testes) foram resolvidos |
+
+### Testes novos da v0.5.4 (segurança primeiro)
+
+| Teste | O que garante |
+| --- | --- |
+| `controllers::tests::relay_forwards_only_locally_paired_phones_and_frees_their_virtual_pads` | **Isolamento:** só celulares pareados por QR/código vão para a transmissão; um amigo (Nick#ID) ou uma manete de transmissão continua no controle local e nunca é repassado. Desligar devolve os controles e solta tudo do outro lado |
+| `controllers::tests::relayed_packets_are_sanitized_and_leaving_releases_the_remote_slot` | Flags e botões desconhecidos são zerados antes do repasse; pacote inválido não sai; o celular saindo manda "soltar tudo"; quem entra com o repasse ligado não ganha controle local |
+| `controllers::tests::relayed_mode_switch_creates_no_local_pad_until_relay_ends` | Trocar XInput/D-Input com o repasse ligado não cria controles virtuais locais |
+| `controllers::tests::moving_with_relay_releases_only_relayed_positions_in_their_mode` | Mover com o repasse ligado solta só a posição antiga do celular repassado, no modo dele; mover um amigo não cria jogador fantasma do outro lado |
+| `stream::sender::tests::relayed_phones_of_the_viewer_get_their_own_slots` | Manetes 4 a 7 ganham slots próprios; a sala continua com 4 jogadores no total; fechar libera tudo |
+| `stream::sender::tests::malformed_messages_are_ignored` (ampliado) | Manete 8 e 255 não ocupam slot |
+| `stream::sender::tests::max_width_requests_are_clamped_and_garbage_ignored` | `maxWidth` limitado a 640-7680; texto, número negativo e o pedido inexistente `congestion` são ignorados (a taxa automática não pode ser forjada por texto) |
+| `stream::sender::tests::slot_names_keep_the_suffix_even_with_long_nicks` | O nome do slot repassado nunca perde o "📱N" |
+| `stream::tests::automatic_caps_and_requested_widths_are_shared_and_go_away_when_viewers_leave` | Taxa automática e largura: o menor vale para todos, geração antiga ignorada, valor absurdo limitado, nunca acima da rota, some quando o amigo sai |
+| `invite::tests::long_invites_still_get_a_qr_code_and_keep_the_full_link` | Regressão do QR Code: convite longo ganha QR Code (comprimido ou só LAN) e o link copiado continua o mesmo |
+| `invite::tests::compressed_offers_are_validated` | **Convite:** base64 e DEFLATE inválidos, oferta em dobro (`o` + `z`), texto que não é UTF-8 e "bomba de compressão" (2 MB comprimidos) são recusados |
+| `native_pad::tests::dinput_layout_sets_only_the_mode_flag` | D-Input na manete nativa liga só o bit do modo |
+| `stream::congestion::tests` (5) | A taxa cai com perda, nunca abaixo de 1,5 Mbit/s, sobe aos poucos até a rota; quadros-chave limitados a um a cada 500 ms sem perder pedidos |
+| `stream::mailbox::tests` (3) | O quadro novo substitui o velho; fechar acorda quem espera e recusa novos |
+| `stream::convert::tests::parallel_conversion_matches_the_single_thread_result`, `small_frames_stay_on_one_thread` | Conversão em 2 a 7 threads igual à de 1, com faixas desiguais e pitch maior que a largura |
+| `stream::media::tests` (3 novos) | Vídeo e som em grupos de mídia separados; largura pedida nunca acima da rota; VBV de poucos quadros |
+| `tests/pad-layout.test.mjs` (3) | Bit D-Input sem mexer no resto do pacote; flag física preservada; valor salvo inválido vira XInput; rótulos |
+| `tests/relay.test.mjs` (4) | Slot 1-4 → manete 4-7; pacote do evento fora do formato descartado; reenvio a cada 100 ms com sequência por celular; neutro para depois de 3 envios; "soltar tudo" mantém o modo |
+| `tests/remote-play.test.mjs`, `tests/stream-metrics.test.mjs` (ampliados) | Largura da tela e pedido `maxWidth`; manete 0 a 7 aceita no canal, 8, negativo e fração recusados |
+
+Não coberto na v0.5.4: aparelhos reais (FPS e atraso no tablet e no notebook, repasse de um celular pelo tablet, lobby e D-Input no Android/iPhone) e o comportamento do VBV curto em NVENC e AMF (o teste de ponta a ponta usou Quick Sync). Sem `npm run build` e sem build final, como pedido.
+
+## Resultado da v0.5.3 (referência)
 
 | Verificação | Resultado |
 | --- | --- |

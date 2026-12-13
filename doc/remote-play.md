@@ -1,6 +1,18 @@
-# Remote Play no celular (v0.5.3)
+# Remote Play no celular (v0.5.3, revisado na v0.5.4)
 
-O celular recebe a transmissão do PC (vídeo e som do jogo) e manda de volta os comandos, pelo toque ou por uma manete ligada a ele. O transmissor é o mesmo do Desktop (v0.4): nada mudou na captura, na codificação nem no formato da conexão.
+O celular recebe a transmissão do PC (vídeo e som do jogo) e manda de volta os comandos, pelo toque ou por uma manete ligada a ele. O transmissor é o mesmo do Desktop (v0.4).
+
+## O que mudou na v0.5.4
+
+| Assunto | Antes (v0.5.3) | Agora (v0.5.4) |
+| --- | --- | --- |
+| Depois de entrar na sala | A tela de controle abria sozinha | O app fica no **lobby**: o painel da sala mostra **📺 Jogar com a tela** (habilitado quando o PC transmite para o aparelho) e **🎮 Usar só como controle** |
+| Tipo de controle | Só Xbox (XInput) | **XInput (Xbox)** ou **D-Input (PS)**, na tela de controle e no menu rápido. Rótulos L1/L2/R1/R2, símbolos △ ○ ✕ □ e cores do layout PlayStation, como na página do controle. A escolha fica salva (`pta.padLayout`) e vale também para a manete física (`native_pad_layout`) |
+| Botões virtuais | Tamanho da v0.5.2; Select/Home/Start no meio da tela | Cerca de 15% menores, mesma opacidade; Select, Home e Start no topo, logo abaixo do indicador |
+| Celular pela web ligado ao tablet | Os comandos dele ficavam no tablet (não há controle virtual no Android) | Repassados para o PC que transmite, como manetes 4 a 7 do canal `input` (`useRelay`, `Hub::set_relay`) |
+| Resolução | A do PC (até 2560 px na LAN) | O celular pede a largura que a tela aproveita (`maxWidth`); acima disso o PC reduz a imagem pela metade |
+| Taxa | Fixa por rota, ou o limite do perfil | Também cai sozinha quando a rede do aparelho perde pacotes (RTCP), e volta a subir |
+| Sincronia som/imagem | O navegador segurava a imagem para acompanhar o som | Grupos de mídia separados: a imagem sai assim que é decodificada |
 
 ## Visão geral
 
@@ -106,11 +118,46 @@ O limite vai como texto no canal `input` (veja [protocolo.md](protocolo.md#v053-
 - O iPhone não trava a orientação pelo app: em retrato aparece "Gire o aparelho".
 - O celular envia uma manete por vez (a primeira conectada), como na v0.5.2.
 
+## Latência e FPS (v0.5.4)
+
+No teste em LAN (um PC transmitindo para um notebook e um tablet) o atraso estava alto e o tablet ficava em ~10 FPS enquanto o notebook recebia ~30 FPS da mesma transmissão. Como a imagem é codificada uma vez só, a diferença entre os dois estava no caminho de cada aparelho (rede e decodificação), e o teto de ~30 FPS estava na captura do PC. As causas encontradas no código e as correções:
+
+| Etapa | Causa | Correção | Onde |
+| --- | --- | --- | --- |
+| Rede | Taxa fixa de 20 Mbit/s por aparelho na LAN, sem reagir à perda. No Wi-Fi do tablet os pacotes acumulavam no roteador (atraso) e se perdiam | A perda relatada pelo receptor (RTCP Receiver Report) corta a taxa e ela sobe aos poucos quando a rede melhora | `stream/congestion.rs` (`LossController`), `stream/sender.rs` |
+| Rede | Cada perda pedia um quadro-chave (PLI). Quadros-chave grandes em rajada causavam mais perda e mais pedidos: o vídeo vivia de quadros-chave (poucos FPS) | Um quadro-chave a cada 500 ms no máximo, sem perder pedidos (`KeyframeGate`). Buffer de taxa (VBV) de 3 quadros: o quadro-chave não sai muito maior que os outros. Quadro-chave periódico a cada 4 s, não 2 s | `congestion.rs`, `encoder_win.rs`, `media.rs` |
+| Decodificação | Um tablet recebia até 2560 px | O Remote Play pede a largura da própria tela (`maxWidth`); acima dela o PC reduz pela metade. Vale a menor entre todos, nunca acima da rota | `remotePlay.ts`, `sender.rs`, `mod.rs`, `media.rs` |
+| Fila | Com o codificador ocupado, a captura descartava o quadro **novo** e o codificador recebia o velho, com um quadro de atraso a mais | Caixa de um lugar: o quadro novo substitui o que esperava | `stream/mailbox.rs`, `media.rs` |
+| Captura | A conversão BGRA → NV12 rodava numa thread só, por pixel; em 1080p na CPU de um notebook ela limitava os FPS de quem transmite | Conversão em faixas de linhas, em até 4 threads, com o mesmo resultado | `stream/convert.rs` |
+| Exibição | Vídeo e som no mesmo grupo de mídia: o navegador segurava a imagem até o som correspondente sair do buffer de áudio | Grupos separados (`pta-screen` e `pta-audio`) | `media.rs` |
+| Exibição | O controle virtual por cima do vídeo era redesenhado junto | Camada isolada (`contain`, `will-change`) | `RemotePlayView.vue` |
+
+O que continua igual: `jitterBufferTarget` 0 no perfil "Latência mínima", decodificação por hardware (H.264) e o canal `input` sem retransmissão.
+
+**Não medido nesta etapa:** o ganho real em FPS e ms depende de testar nos aparelhos (tablet, notebook, PC). O indicador do Remote Play e as métricas do PC (F2) mostram FPS, atraso e perda; o painel do PC mostra "rede: até N Mbit/s" quando a taxa automática está agindo.
+
+## Celulares pela web no aparelho que assiste (v0.5.4)
+
+Um celular sem o app abre a página do controle do tablet (ou do PC) que está assistindo e joga no PC que transmite:
+
+1. No tablet, **Conectar Controle Celular** mostra o QR Code; o celular entra como P1-P4 **do tablet**.
+2. Com o Remote Play aberto (ou o player do PC aberto e não minimizado), o tablet liga o repasse (`controllers_relay(true)`). O slot do celular fica sem controle virtual local e aparece como "repassado".
+3. Cada pacote do celular chega à interface pelo evento `relay-input` e sai pelo canal `input` como manete 4 a 7. O PC que transmite dá a ele um slot próprio, `Tablet#1234 📱1`.
+4. Ao minimizar, encerrar ou cair, o repasse desliga: o PC que transmite recebe um pacote neutro e o celular volta a ser um controle do tablet.
+
+Só celulares pareados pela página do controle (QR Code ou código) são repassados. Amigos por Nick#ID e manetes que chegaram por outra transmissão nunca são, para não criar laços nem transformar o aparelho em ponte de comandos para um terceiro.
+
 ## Testes
 
 | Arquivo | O que garante |
 | --- | --- |
-| `tests/remote-play.test.mjs` | Perfis e pedido no formato do PC; faixa da opacidade e valores salvos quebrados; ordem dos codecs sem perder nenhum; sequência dos pacotes e validação do pacote nativo; gesto da borda; cor do indicador |
+| `tests/remote-play.test.mjs` | Perfis e pedido no formato do PC; faixa da opacidade e valores salvos quebrados; ordem dos codecs sem perder nenhum; sequência dos pacotes e validação do pacote nativo; gesto da borda; cor do indicador; (v0.5.4) largura máxima da tela e o pedido `maxWidth` |
+| `tests/pad-layout.test.mjs` (v0.5.4) | D-Input liga só o bit 1 das flags, mantém a flag física, volta ao XInput sem resto; valor salvo inválido vira XInput; rótulos L1/L2 |
+| `tests/relay.test.mjs` (v0.5.4) | Slot 1-4 vira manete 4-7; pacote do evento fora do formato é descartado; reenvio a cada 100 ms e sequência por celular; neutro para de sair depois de 3 vezes; "soltar tudo" mantém o modo |
+| `controllers::tests::relay_*` (v0.5.4) | Só celulares QR/código são repassados; amigos e manetes de transmissão ficam no controle local; repasse desligado devolve os controles e solta tudo do outro lado; pacote repassado já sanitizado; troca de modo sem criar controle local |
+| `stream::sender::tests::relayed_phones_of_the_viewer_get_their_own_slots`, `max_width_requests_are_clamped_and_garbage_ignored` (v0.5.4) | Manetes 4-7 ganham slots próprios e a sala continua com 4; manete 8 em diante é ignorada; `maxWidth` limitado e texto de controle desconhecido ignorado |
+| `stream::congestion::tests` (v0.5.4) | A taxa cai com perda, nunca abaixo do mínimo, sobe aos poucos até a rota; quadros-chave limitados sem perder pedidos |
+| `stream::mailbox::tests`, `stream::convert::tests::parallel_*`, `stream::media::tests` (v0.5.4) | O quadro novo substitui o velho; conversão em várias threads igual à de uma; vídeo e som em grupos separados; largura nunca acima da rota; VBV de poucos quadros |
 | `tests/stream-metrics.test.mjs` | Codec, decodificador e decodificação por hardware lidos do `getStats` |
 | `stream::sender::tests::control_messages_are_parsed_and_garbage_ignored` | Pedido válido, sem limite, desconhecido, negativo, grande demais, JSON quebrado e texto enorme |
 | `stream::tests::viewer_bitrate_caps_lower_the_shared_rate_and_go_away_when_they_leave` | O menor limite vale para todos, nunca acima da rota, geração antiga ignorada, intervalo mínimo, limite some ao sair |

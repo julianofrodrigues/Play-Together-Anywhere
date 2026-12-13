@@ -9,7 +9,11 @@ import {
   EDGE_ZONE_PX,
   isEdgeSwipe,
   latencyLevel,
+  MAX_VIEWER_WIDTH,
+  maxWidthRequest,
+  MIN_VIEWER_WIDTH,
   nativePacket,
+  viewerMaxWidth,
   OPACITY_DEFAULT,
   OPACITY_MAX,
   OPACITY_MIN,
@@ -78,6 +82,18 @@ test("entrada: troca só a sequência e valida o pacote vindo do Rust", () => {
   assert.equal(nativePacket([...Array(15).fill(0), 256]), null);
   assert.equal(nativePacket([...Array(15).fill(0), 1.5]), null);
   assert.equal(nativePacket("x".repeat(16)), null);
+});
+
+test("(v0.5.4) largura máxima pedida ao PC: lado maior da tela em pixels físicos, dentro da faixa", () => {
+  assert.equal(viewerMaxWidth(800, 1280, 1.5), 1920, "tablet em retrato: o lado maior conta");
+  assert.equal(viewerMaxWidth(915, 412, 2.625), 2402);
+  assert.equal(viewerMaxWidth(100, 50, 1), MIN_VIEWER_WIDTH);
+  assert.equal(viewerMaxWidth(8000, 4000, 2), MAX_VIEWER_WIDTH);
+  assert.equal(viewerMaxWidth(1280, 800, NaN), 1280, "sem devicePixelRatio: 1");
+  assert.equal(viewerMaxWidth(undefined, null, 2), null);
+  // Mesmo formato de `parse_control` em src-tauri/src/stream/sender.rs.
+  assert.equal(maxWidthRequest(1920), '{"type":"maxWidth","px":1920}');
+  assert.equal(maxWidthRequest(null), '{"type":"maxWidth","px":null}');
 });
 
 test("gesto da borda direita e cor do indicador de latência", () => {
