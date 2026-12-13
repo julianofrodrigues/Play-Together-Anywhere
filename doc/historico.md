@@ -1,8 +1,29 @@
 # Histórico
 
-## v0.5.5 (em desenvolvimento): o 4º jogador de fora não conseguia jogar
+## v0.5.5 (em desenvolvimento): o 4º jogador de fora não conseguia jogar, abertura direta em D-Input e tema Claro do controle no app
 
-Correção só no PC que transmite (o dono dos controles virtuais). O protocolo, o canal `input` e os outros aparelhos não mudaram. Os números de versão em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json` continuam `0.5.4` até a publicação.
+Os números de versão em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json` continuam `0.5.4` até a publicação. A primeira correção (DS4 quando o XInput está cheio) vale só no PC que transmite. A abertura direta em D-Input precisa da versão nova no PC que transmite **e** no app do aparelho; a página web vem do PC que transmite. Versões antigas ignoram os campos novos (`mode` no `welcome`, `reason`) e continuam funcionando como antes.
+
+### Abertura direta em D-Input (página web e app)
+
+**Antes:** com o XInput cheio, o PC dava um DS4 ao jogador, mas a página web e o app continuavam mostrando o controle XInput (A B X Y, LB/LT) e mandando pacotes XInput. O painel também mostrava "XInput (Xbox)" com um aviso.
+
+**Agora** (`controllers.rs`, `server.rs`, `auth.rs`, `friend.rs`, `controller.js`, `usePadLayout.ts`, `useFriend.ts`):
+
+- O modo do aparelho no hub passa a ser D-Input quando o PC escolhe o DS4 (`Device::settle_mode`). O `welcome` leva `mode` e `reason: "xinputFull"`, então o controle **já abre** em D-Input. Se o XInput enche depois (troca de slot ou de modo, fim do repasse), vai uma mensagem `mode` com o mesmo motivo.
+- A página web e o app aplicam o modo do PC sem mexer na preferência salva. Ao reconectar, a página pede a preferência de novo; ao sair da sala, o app volta a ela.
+- Trocar para XInput à mão com o XInput ainda cheio: o PC mantém o DS4 e repete o aviso (no máximo 1 por segundo), e o controle volta ao D-Input. Com vaga, a troca é atendida (`reason: "xinputRestored"`).
+- Uma troca com o XInput ainda cheio mantém o DS4 do slot em vez de desconectar e reconectar.
+- Clientes que não entendem o aviso (PC amigo, player de transmissão, versões antigas) ficam no DS4 sem recriação e sem mensagens repetidas.
+- Detalhes: [controles.md](controles.md#abertura-direta-em-d-input-no-aparelho-v055) e [protocolo.md](protocolo.md).
+
+### Tema Claro do controle no app igual ao da página web
+
+**Causa:** `TouchController.vue` usava `:global(html[data-theme="light-xbox360"]) .touch-pad[data-layout="dinput"]` num `<style scoped>`. O Vue troca o seletor inteiro pelo conteúdo do `:global()`, e a regra virava só `html[data-theme="light-xbox360"]`. No tema Claro, o azul do PlayStation valia para o app todo (até no XInput e no painel), e no D-Input os botões ✕ ○ □ △ ficavam com as cores do tema Escuro.
+
+**Correção** (`TouchController.vue`, `ControllerView.vue`): seletores sem `:global`, que o Vue compila como `html[…] .touch-pad[data-v-…]`, com os mesmos valores do `controller.css`. A barra da tela de controle (P1-P4 e botões) recebe o mesmo azul no D-Input, como na página web. Explicação em [temas.md](temas.md#armadilha-global-em-style-scoped-v055).
+
+**Mudança visível:** no tema Claro, o painel do app volta ao verde do tema (como até a v0.5.3); o azul fica só no controle em D-Input. No layout XInput do tema Claro, os botões voltam às cores do Xbox (A verde), como na página web.
 
 ### Regressão: com 4 jogadores de outros aparelhos, o último só assiste
 
@@ -15,7 +36,7 @@ Correção só no PC que transmite (o dono dos controles virtuais). O protocolo,
 - Antes de criar um Xbox 360 virtual, o hub confere se as 4 posições XInput já respondem como ocupadas (`XInputGetState` de 0 a 3, o que inclui manetes físicas e controles de outros programas). Se estavam cheias e o controle criado ficou sem posição, o slot recebe um **DualShock 4 virtual (D-Input)**, que não usa as posições do XInput. O Xbox 360 invisível é desconectado.
 - A conferência é feita antes de criar, e não depois: depois, o próprio controle novo contaria como uma das 4, e num ViGEmBus antigo que não informa a posição um controle visível viraria DS4 por engano.
 - Com o XInput cheio, a posição do controle novo é consultada até 5 vezes, com 20 ms entre elas (uma posição pode ter acabado de liberar). Sem o XInput cheio, não há espera.
-- O card do jogador mostra o aviso (`padNote`) e o selo "D-Input (PS4)". O modo pedido pelo jogador continua XInput: na próxima troca de modo ou de slot, o hub tenta o XInput de novo.
+- O card do jogador mostra o aviso (`padNote`) e o selo "D-Input (PS4)". Na próxima troca de slot, o hub tenta o XInput de novo. (Desde a abertura direta em D-Input, acima, o modo do aparelho também passa a ser D-Input e o aparelho é avisado.)
 - Com até 4 controles XInput no PC, nada muda: os 4 slots continuam Xbox 360, como antes.
 
 **Limite que continua:** jogos que só leem XInput aceitam no máximo 4 controles no PC, e isso é do Windows. Para 5 jogadores (4 de fora + a manete do PC), o jogo precisa aceitar controles de PlayStation (DirectInput, SDL, Steam Input). Num jogo só XInput, o 5º não tem como entrar; desconectar a manete física de quem transmite libera a posição.

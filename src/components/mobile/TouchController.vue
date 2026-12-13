@@ -233,7 +233,14 @@ defineExpose({ release });
   -webkit-tap-highlight-color: transparent;
 }
 
-:global(html[data-theme="light-xbox360"]) .touch-pad {
+/*
+ * (v0.5.5) Tema por `html[data-theme]` SEM `:global(...)`. Num <style scoped>, o Vue troca o
+ * seletor inteiro pelo que está dentro de `:global()`: `:global(html[...]) .touch-pad[...]`
+ * virava só `html[...]`. Da v0.5.4 até aqui, no tema Claro, o azul do PlayStation valia para o app
+ * inteiro (até no XInput e no painel), e no D-Input os botões ✕ ○ □ △ ficavam com as cores do
+ * tema Escuro. Escrito assim, o Vue compila `html[...] .touch-pad[data-v-…]`, que é o esperado.
+ */
+html[data-theme="light-xbox360"] .touch-pad {
   --face-a: #107c10;
   --face-b: #b3261e;
   --face-x: #1d5fd1;
@@ -249,11 +256,16 @@ defineExpose({ release });
   --face-y: #38bdf8; /* △ */
 }
 
-/* No tema Claro, os destaques verdes do Xbox viram azul no layout PlayStation. */
-:global(html[data-theme="light-xbox360"]) .touch-pad[data-layout="dinput"] {
+/*
+ * No tema Claro, os destaques verdes do Xbox viram azul no layout PlayStation: mesmos valores de
+ * `:root[data-theme="light-xbox360"][data-layout="playstation"]` em controller.css. A barra da
+ * tela de controle recebe o mesmo azul em ControllerView.vue.
+ */
+html[data-theme="light-xbox360"] .touch-pad[data-layout="dinput"] {
   --accent: #0b5cc4;
   --accent-bright: #2b7de9;
   --border-strong: #0b5cc4;
+  --focus-ring: #2b7de9;
   --face-a: #1d5fd1;
   --face-b: #b3261e;
   --face-x: #b8327a;

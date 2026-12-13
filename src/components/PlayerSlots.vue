@@ -72,9 +72,9 @@ function onSelect(id: string, e: Event): void {
               </span>
               <ConnectionBadge v-if="s.device.method === 'friend'" :link="s.device.link" />
               <span class="badge">{{ s.device.source === "gamepad" ? "🎮 Manete física" : "👆 Toque" }}</span>
-              <!-- (v0.5.5) Com aviso de XInput cheio, o controle virtual real é um DS4. -->
-              <span class="badge" :title="modeTitle(s.device.padNote ? 'dinput' : s.device.mode)">
-                {{ s.device.mode === "dinput" || s.device.padNote ? "D-Input (PS4)" : "XInput (Xbox)" }}
+              <!-- (v0.5.5) Com o XInput cheio, `mode` já vem "dinput" (o modo real do controle). -->
+              <span class="badge" :title="modeTitle(s.device.mode)">
+                {{ s.device.mode === "dinput" ? "D-Input (PS4)" : "XInput (Xbox)" }}
               </span>
               <span v-if="s.device.xinputIndex !== null" class="badge">XInput {{ s.device.xinputIndex + 1 }}</span>
               <!-- (v0.5.4) Os comandos deste celular vão para a transmissão que este aparelho assiste. -->

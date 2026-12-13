@@ -44,6 +44,11 @@ pub const MAX_SLOTS: usize = 4;
 /// (no máximo 5 × 20 ms, e só quando as 4 posições já respondem como ocupadas).
 const XINPUT_INDEX_RETRIES: u32 = 5;
 const XINPUT_INDEX_RETRY_DELAY: Duration = Duration::from_millis(20);
+/// (v0.5.5) Motivo (`reason` em `welcome`/`mode`): o XInput do Windows está cheio e o PC pôs o
+/// aparelho em D-Input. O aparelho abre direto em D-Input, sem gravar como preferência.
+pub const MODE_REASON_XINPUT_FULL: &str = "xinputFull";
+/// (v0.5.5) Motivo: abriu vaga no XInput e o aparelho voltou ao XInput que ele tinha pedido.
+pub const MODE_REASON_XINPUT_RESTORED: &str = "xinputRestored";
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
 pub const MODE_SWITCH_COOLDOWN: Duration = Duration::from_secs(1);
 /// (v0.4.4) Depois do último pacote pela transmissão, por quanto tempo a sessão da sala
@@ -84,12 +89,28 @@ pub enum InputSource {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ServerMsg {
+    /// (v0.5.5) `mode` é o modo real do controle virtual do aparelho. `reason` só vem quando o
+    /// PC escolheu o modo no lugar do aparelho (veja `MODE_REASON_XINPUT_FULL`); aí o aparelho
+    /// abre direto nesse modo, sem gravar como preferência. Versões antigas ignoram os dois.
     #[serde(rename_all = "camelCase")]
-    Welcome { slot: u8, resume: String, pad_error: Option<String> },
+    Welcome {
+        slot: u8,
+        resume: String,
+        pad_error: Option<String>,
+        mode: PadKind,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     Slot { slot: u8 },
-    /// Resultado de uma troca de modo (XInput/D-Input).
+    /// Resultado de uma troca de modo (XInput/D-Input). (v0.5.5) Com `reason`, a troca foi
+    /// decidida pelo PC e o aparelho deve passar a usar `mode`.
     #[serde(rename_all = "camelCase")]
-    Mode { mode: PadKind, pad_error: Option<String> },
+    Mode {
+        mode: PadKind,
+        pad_error: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     Kicked { reason: String },
     Error { code: String, message: String },
 }
@@ -117,6 +138,10 @@ pub struct Joined {
     pub slot: u8,
     pub resume: String,
     pub pad_error: Option<String>,
+    /// (v0.5.5) Modo real do controle virtual (pode diferir do pedido; veja `reason`).
+    pub mode: PadKind,
+    /// (v0.5.5) Por que o PC escolheu `mode` no lugar do aparelho (`MODE_REASON_XINPUT_FULL`).
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -174,6 +199,44 @@ struct Device {
     /// (v0.4.4) Até quando a manete deste aparelho chega pelo canal da transmissão.
     /// Nesse tempo os pacotes da sessão da sala são ignorados (veja `apply_stream_input`).
     stream_until: Option<Instant>,
+    /// (v0.5.5) O aparelho pediu XInput, mas o XInput do Windows estava cheio: `mode` virou
+    /// D-Input por decisão do PC. Volta a `false` quando ele ganha um XInput de novo.
+    forced_dinput: bool,
+    /// (v0.5.5) Depois do aviso, o aparelho mandou pacotes em D-Input (ele obedece ao aviso).
+    /// Só a esses o aviso é repetido quando pedem XInput com o XInput ainda cheio; clientes que
+    /// não entendem o aviso (PC amigo, versões antigas) ficam no DS4 sem receber mensagens.
+    forced_ack: bool,
+}
+
+impl Device {
+    /// (v0.5.5) Modo que o aparelho pediu: XInput se o D-Input foi decisão do PC.
+    fn requested_mode(&self) -> PadKind {
+        if self.forced_dinput {
+            PadKind::Xinput
+        } else {
+            self.mode
+        }
+    }
+
+    /// (v0.5.5) Acerta o modo do aparelho depois de colocar um controle virtual no slot dele.
+    /// `actual`: o tipo que ficou no slot (`None` = sem controle local, aparelho repassado).
+    /// Devolve o motivo a avisar ao aparelho, se o PC mudou o modo no lugar dele.
+    fn settle_mode(&mut self, requested: PadKind, actual: Option<PadKind>) -> Option<&'static str> {
+        if requested == PadKind::Xinput && actual == Some(PadKind::Dinput) {
+            self.mode = PadKind::Dinput;
+            if !self.forced_dinput {
+                self.forced_dinput = true;
+                self.forced_ack = false;
+            }
+            return Some(MODE_REASON_XINPUT_FULL);
+        }
+        self.mode = requested;
+        if std::mem::take(&mut self.forced_dinput) {
+            self.forced_ack = false;
+            return Some(MODE_REASON_XINPUT_RESTORED);
+        }
+        None
+    }
 }
 
 #[derive(Default)]
@@ -184,8 +247,6 @@ struct Slot {
     pad_kind: Option<PadKind>,
     pad_error: Option<String>,
     xinput_index: Option<u32>,
-    /// (v0.5.5) Aviso sobre o controle virtual (ex.: entrou como DS4 porque o XInput estava cheio).
-    pad_note: Option<String>,
 }
 
 struct ResumeRecord {
@@ -352,15 +413,25 @@ impl Hub {
             st.relaying = on;
             let mut released = Vec::new();
             for slot in 0..MAX_SLOTS {
-                let Some(dev) = st.slots[slot].conn.and_then(|c| st.devices.get(&c)) else { continue };
+                let Some(conn) = st.slots[slot].conn else { continue };
+                let Some(dev) = st.devices.get(&conn) else { continue };
                 if !relayable(dev.method) {
                     continue;
                 }
-                let mode = dev.mode;
-                if on {
+                // (v0.5.5) O D-Input forçado vale só para o XInput DESTE PC: repassado, o
+                // aparelho volta ao modo que pediu; de volta, a regra do XInput cheio vale de novo.
+                let requested = dev.requested_mode();
+                let actual = if on {
                     Self::drop_pad(&mut st.slots[slot]);
+                    None
                 } else {
-                    self.ensure_pad(&mut st.slots[slot], mode);
+                    Some(self.ensure_pad(&mut st.slots[slot], requested))
+                };
+                let Some(dev) = st.devices.get_mut(&conn) else { continue };
+                let reason = dev.settle_mode(requested, actual);
+                let mode = dev.mode;
+                Self::send_mode_reason(st, conn, reason);
+                if !on {
                     released.push((slot as u8 + 1, mode));
                 }
             }
@@ -381,16 +452,24 @@ impl Hub {
         slot.pad_kind = None;
         slot.pad_error = None;
         slot.xinput_index = None;
-        slot.pad_note = None;
     }
 
     /// Controle virtual do slot conforme o repasse: sem controle local se o aparelho é repassado.
-    fn attach_pad(&self, st: &mut HubState, slot: usize, method: PairMethod, mode: PadKind) {
+    /// (v0.5.5) Devolve o tipo que ficou no slot (`None` = sem controle local).
+    fn attach_pad(&self, st: &mut HubState, slot: usize, method: PairMethod, mode: PadKind) -> Option<PadKind> {
         if st.relaying && relayable(method) {
             Self::drop_pad(&mut st.slots[slot]);
+            None
         } else {
-            self.ensure_pad(&mut st.slots[slot], mode);
+            Some(self.ensure_pad(&mut st.slots[slot], mode))
         }
+    }
+
+    /// (v0.5.5) Avisa o aparelho que o PC mudou o modo dele (`reason`), com o modo atual.
+    fn send_mode_reason(st: &HubState, conn: u64, reason: Option<&'static str>) {
+        let (Some(reason), Some(dev)) = (reason, st.devices.get(&conn)) else { return };
+        let pad_error = st.slots[dev.slot].pad_error.clone();
+        let _ = dev.tx.send(ServerMsg::Mode { mode: dev.mode, pad_error, reason: Some(reason.to_owned()) });
     }
 
     /// Avisa o outro lado que o aparelho repassado no `slot` (0 a 3) saiu ou mudou: solta tudo.
@@ -432,7 +511,7 @@ impl Hub {
                     virtual_pad: s.pad.is_some(),
                     pad_error: s.pad_error.clone(),
                     xinput_index: s.xinput_index,
-                    pad_note: s.pad_note.clone(),
+                    pad_note: d.forced_dinput.then(|| XINPUT_FULL_NOTE.to_owned()),
                     relayed: st.relaying && relayable(d.method),
                 }),
             })
@@ -486,17 +565,28 @@ impl Hub {
 
     /// Garante que o slot tem um controle virtual do tipo `kind`. Um controle
     /// de outro tipo é solto (estado neutro) e desconectado antes.
-    fn ensure_pad(&self, slot: &mut Slot, kind: PadKind) {
+    ///
+    /// (v0.5.5) Devolve o tipo que ficou no slot (`pad_kind`). Com o XInput do Windows cheio,
+    /// um pedido de XInput pode resultar em `Dinput`; quem chama acerta o modo do aparelho
+    /// (`Device::settle_mode`) e avisa o aparelho, que passa a mostrar o layout D-Input.
+    fn ensure_pad(&self, slot: &mut Slot, kind: PadKind) -> PadKind {
         if slot.pad.is_some() && slot.pad_kind == Some(kind) {
-            return;
+            return kind;
+        }
+        // (v0.5.5) Já é um DS4 e o XInput continua cheio: um Xbox 360 novo ficaria invisível.
+        // O DS4 fica como está, sem desconectar e reconectar (o jogo veria o controle sumir).
+        if kind == PadKind::Xinput
+            && slot.pad.is_some()
+            && slot.pad_kind == Some(PadKind::Dinput)
+            && self.backend.xinput_full()
+        {
+            return PadKind::Dinput;
         }
         if let Some(mut old) = slot.pad.take() {
             let _ = old.update(&PadState::default());
         }
-        // `pad_kind` guarda o tipo PEDIDO: com o XInput cheio o slot pode ficar com um DS4
-        // (abaixo), e a próxima troca de modo ou de slot tenta o XInput de novo.
+        // `pad_kind` é o tipo real do controle (ou o da última tentativa, se falhou).
         slot.pad_kind = Some(kind);
-        slot.pad_note = None;
         // (v0.5.5) Cheio ANTES de criar: o controle novo não tem como ganhar posição. Conferir
         // só depois não basta: com 4 posições ocupadas (o novo entre elas) e um driver antigo
         // que não informa a posição, um controle que o jogo vê viraria DS4 por engano.
@@ -511,12 +601,11 @@ impl Hub {
                     if let Ok(ds4) = self.backend.create(PadKind::Dinput) {
                         drop(pad); // desconecta o Xbox 360 invisível
                         slot.pad = Some(ds4);
+                        slot.pad_kind = Some(PadKind::Dinput);
                         slot.pad_error = None;
                         slot.xinput_index = None;
-                        slot.pad_note = Some(XINPUT_FULL_NOTE.to_owned());
-                        return;
+                        return PadKind::Dinput;
                     }
-                    slot.pad_note = Some(XINPUT_FULL_NOTE.to_owned());
                 }
                 slot.xinput_index = index;
                 slot.pad = Some(pad);
@@ -527,6 +616,7 @@ impl Hub {
                 slot.xinput_index = None;
             }
         }
+        kind
     }
 
     /// (v0.5.5) Posição XInput de um controle recém-criado. Só quando ela não vem e o XInput
@@ -553,7 +643,6 @@ impl Hub {
         slot.pad_kind = None;
         slot.pad_error = None;
         slot.xinput_index = None;
-        slot.pad_note = None;
     }
 
     fn pick_slot(st: &HubState, method: PairMethod, preferred: Option<usize>) -> Option<usize> {
@@ -664,15 +753,24 @@ impl Hub {
                     joined_seq: conn,
                     tx,
                     stream_until: None,
+                    forced_dinput: false,
+                    forced_ack: false,
                 },
             );
             st.slots[slot].conn = Some(conn);
-            self.attach_pad(st, slot, method, req.mode);
+            let actual = self.attach_pad(st, slot, method, req.mode);
+            // (v0.5.5) XInput cheio: o aparelho entra direto em D-Input. O motivo vai no
+            // `welcome` (não numa mensagem `mode` depois), para ele já abrir no layout certo.
+            let dev = st.devices.get_mut(&conn).expect("aparelho acabou de entrar");
+            let reason = dev.settle_mode(req.mode, actual);
+            let mode = dev.mode;
 
             Ok(Joined {
                 conn_id: conn,
                 slot: slot as u8 + 1,
                 resume,
+                mode,
+                reason: reason.map(str::to_owned),
                 pad_error: st.slots[slot].pad_error.clone(),
             })
         })
@@ -763,18 +861,38 @@ impl Hub {
                 if dev.mode != wanted && may_switch {
                     dev.mode = wanted;
                     dev.last_mode_switch = Some(now);
-                    let _ = dev.tx.send(ServerMsg::Mode { mode: wanted, pad_error: None });
+                    let _ = dev.tx.send(ServerMsg::Mode { mode: wanted, pad_error: None, reason: None });
                     changed = true;
                 }
                 relay_slot = Some(slot);
-            } else if dev.mode != wanted && may_switch {
-                dev.mode = wanted;
-                dev.last_mode_switch = Some(now);
-                let tx = dev.tx.clone();
-                self.ensure_pad(&mut st.slots[slot], wanted);
-                let pad_error = st.slots[slot].pad_error.clone();
-                let _ = tx.send(ServerMsg::Mode { mode: wanted, pad_error });
-                changed = true;
+            } else {
+                if dev.forced_dinput && wanted == PadKind::Dinput {
+                    // (v0.5.5) O aparelho passou ao D-Input que o PC pediu.
+                    dev.forced_ack = true;
+                }
+                if dev.mode != wanted && may_switch {
+                    dev.last_mode_switch = Some(now);
+                    if dev.forced_dinput && wanted == PadKind::Xinput && self.backend.xinput_full() {
+                        // (v0.5.5) Pediu XInput, mas o XInput continua cheio: fica no DS4. Quem já
+                        // obedeceu ao aviso (trocou o layout à mão) recebe o aviso de novo e volta
+                        // ao D-Input; quem não entende o aviso não recebe nada (sem repetição).
+                        if std::mem::take(&mut dev.forced_ack) {
+                            let tx = dev.tx.clone();
+                            let pad_error = st.slots[slot].pad_error.clone();
+                            let reason = Some(MODE_REASON_XINPUT_FULL.to_owned());
+                            let _ = tx.send(ServerMsg::Mode { mode: PadKind::Dinput, pad_error, reason });
+                        }
+                    } else {
+                        let actual = self.ensure_pad(&mut st.slots[slot], wanted);
+                        let pad_error = st.slots[slot].pad_error.clone();
+                        let Some(dev) = st.devices.get_mut(&conn) else { return true };
+                        // Normal: confirma o modo pedido (sem motivo). Com o XInput cheio, o PC
+                        // escolhe D-Input e diz o motivo; o aparelho troca o layout sozinho.
+                        let reason = dev.settle_mode(wanted, Some(actual)).map(str::to_owned);
+                        let _ = dev.tx.send(ServerMsg::Mode { mode: dev.mode, pad_error, reason });
+                        changed = true;
+                    }
+                }
             }
 
             // Os botões têm o mesmo significado nos dois modos, então o
@@ -839,15 +957,20 @@ impl Hub {
                     let _ = pad.update(&PadState::default());
                 }
                 // Cada aparelho leva o seu modo: o slot troca de tipo se precisar.
-                let (mode, method) = st.devices.get(&c).map_or((PadKind::Xinput, PairMethod::Friend), |d| (d.mode, d.method));
-                self.attach_pad(st, slot, method, mode);
+                // (v0.5.5) Quem está em D-Input por XInput cheio tenta o XInput de novo.
+                let (mode, method) =
+                    st.devices.get(&c).map_or((PadKind::Xinput, PairMethod::Friend), |d| (d.requested_mode(), d.method));
+                let actual = self.attach_pad(st, slot, method, mode);
+                let mut reason = None;
                 if let Some(d) = st.devices.get_mut(&c) {
                     d.slot = slot;
+                    reason = d.settle_mode(mode, actual);
                     let _ = d.tx.send(ServerMsg::Slot { slot: slot as u8 + 1 });
                     for r in st.resume.values_mut().filter(|r| r.client_id == d.client_id) {
                         r.slot = slot;
                     }
                 }
+                Self::send_mode_reason(st, c, reason);
             }
             // A posição antiga de cada aparelho repassado fica solta do outro lado (no modo dele,
             // para não trocar o tipo do controle de lá). Posições de quem não é repassado não
@@ -973,13 +1096,79 @@ mod tests {
         assert_eq!(dev(3).xinput_index, None);
         assert_eq!(dev(3).pad_note.as_deref(), Some(XINPUT_FULL_NOTE));
         assert!(dev(3).virtual_pad);
-        assert_eq!(dev(3).mode, PadKind::Xinput, "o modo pedido pelo jogador não muda");
+        // (v0.5.5) O modo do aparelho passa a ser D-Input (é o que o painel e o aparelho mostram).
+        assert_eq!(dev(3).mode, PadKind::Dinput);
         let kinds: Vec<_> = backend.plugged().iter().map(|h| h.kind).collect();
         assert_eq!(kinds, [PadKind::Xinput, PadKind::Xinput, PadKind::Xinput, PadKind::Dinput]);
-        // O 4º jogador controla o DS4.
+        // O 4º jogador controla o DS4, mesmo mandando pacotes XInput (cliente antigo, PC amigo):
+        // o DS4 não é recriado e nenhum aviso é repetido para quem não entende o aviso.
         let conn = hub.lock().slots[3].conn.unwrap();
         assert!(hub.apply_input(conn, &packet(0, buttons::A)));
         assert_eq!(backend.plugged()[3].state().buttons, buttons::A);
+        assert_eq!(backend.handles().len(), 5, "só o Xbox invisível e o DS4 foram criados para o 4º");
+        assert!(rxs[3].try_recv().is_err());
+    }
+
+    /// (v0.5.5) O aparelho que caiu no D-Input já recebe isso no `welcome`, para abrir direto no
+    /// layout D-Input. Os outros entram como sempre (XInput, sem motivo).
+    #[test]
+    fn welcome_tells_the_fourth_player_to_open_in_dinput() {
+        let backend = Arc::new(MockBackend::with_xinput_limit(3));
+        let hub = Hub::new(backend);
+        let joined: Vec<_> = ["a", "b", "c", "d"].iter().map(|id| join(&hub, Credential::Approved, id)).collect();
+        for (j, _) in &joined[..3] {
+            let j = j.as_ref().unwrap();
+            assert_eq!((j.mode, j.reason.as_deref()), (PadKind::Xinput, None));
+        }
+        let d = joined[3].0.as_ref().unwrap();
+        assert_eq!((d.mode, d.reason.as_deref()), (PadKind::Dinput, Some(MODE_REASON_XINPUT_FULL)));
+        let json = serde_json::to_string(&ServerMsg::Welcome {
+            slot: d.slot,
+            resume: d.resume.clone(),
+            pad_error: None,
+            mode: d.mode,
+            reason: d.reason.clone(),
+        })
+        .unwrap();
+        assert!(json.contains(r#""mode":"dinput""#) && json.contains(r#""reason":"xinputFull""#), "{json}");
+        // Sem motivo, o campo nem aparece (versões antigas veem o welcome de sempre + `mode`).
+        let plain = serde_json::to_string(&ServerMsg::Mode { mode: PadKind::Xinput, pad_error: None, reason: None }).unwrap();
+        assert!(!plain.contains("reason"), "{plain}");
+    }
+
+    /// (v0.5.5) Quem obedeceu ao aviso e troca à mão para XInput com o XInput ainda cheio volta ao
+    /// D-Input (o aviso é repetido); quando abre vaga, o pedido de XInput é atendido.
+    #[test]
+    fn asking_for_xinput_while_full_keeps_ds4_and_restores_when_free() {
+        let backend = Arc::new(MockBackend::with_xinput_limit(3));
+        let hub = Hub::new(backend.clone());
+        let mut joined: Vec<_> = ["a", "b", "c", "d"].iter().map(|id| join(&hub, Credential::Approved, id)).collect();
+        let conn = joined[3].0.as_ref().unwrap().conn_id;
+        let rx = &mut joined[3].1;
+        // Abriu em D-Input (obedeceu).
+        assert!(hub.apply_input(conn, &packet(FLAG_DINPUT, 0)));
+        // Trocou à mão para XInput: continua DS4 e recebe o aviso de novo.
+        hub.lock().devices.get_mut(&conn).unwrap().last_mode_switch = None;
+        assert!(hub.apply_input(conn, &packet(0, buttons::A)));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ServerMsg::Mode { mode: PadKind::Dinput, pad_error: None, reason: Some(MODE_REASON_XINPUT_FULL.into()) }
+        );
+        assert_eq!(backend.plugged().last().unwrap().kind, PadKind::Dinput);
+        assert_eq!(backend.plugged().last().unwrap().state().buttons, buttons::A);
+        // Um jogador sai: abre vaga. O próximo pedido de XInput é atendido e avisado.
+        drop(joined.remove(0));
+        assert!(hub.disconnect("a"));
+        hub.lock().devices.get_mut(&conn).unwrap().last_mode_switch = None;
+        assert!(hub.apply_input(conn, &packet(0, 0)));
+        let rx = &mut joined[2].1;
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ServerMsg::Mode { mode: PadKind::Xinput, pad_error: None, reason: Some(MODE_REASON_XINPUT_RESTORED.into()) }
+        );
+        let d = hub.snapshot().slots[3].device.clone().unwrap();
+        assert_eq!((d.mode, d.pad_note), (PadKind::Xinput, None));
+        assert!(d.xinput_index.is_some());
     }
 
     /// (v0.5.5) Sem o XInput cheio nada muda: 4 Xbox 360, todos com posição, sem aviso.
@@ -1016,7 +1205,32 @@ mod tests {
         let d = hub.snapshot().slots[0].device.clone().unwrap();
         assert_eq!(d.id, "d");
         assert_eq!(d.pad_note, None);
+        assert_eq!(d.mode, PadKind::Xinput, "(v0.5.5) voltou ao XInput que tinha pedido");
         assert!(d.xinput_index.is_some());
+    }
+
+    /// (v0.5.5) Com o repasse ligado, o D-Input forçado some (o XInput daqui não importa); ao
+    /// desligar, a regra do XInput cheio vale de novo e o aparelho volta ao D-Input.
+    #[test]
+    fn relay_clears_and_restores_the_forced_dinput() {
+        let backend = Arc::new(MockBackend::with_xinput_limit(3));
+        let hub = Hub::new(backend.clone());
+        let token = hub.start_pairing();
+        let mut rxs: Vec<_> = ["a", "b", "c"].iter().map(|id| join(&hub, Credential::Approved, id).1).collect();
+        let (j, rx) = join(&hub, Credential::Token(token), "phone");
+        assert_eq!(j.unwrap().mode, PadKind::Dinput);
+        rxs.push(rx);
+        let sink: RelaySink = Arc::new(|_, _| {});
+        hub.set_relay(Some(sink));
+        let phone = || hub.snapshot().slots[3].device.clone().unwrap();
+        assert_eq!((phone().mode, phone().pad_note), (PadKind::Xinput, None));
+        let restored = ServerMsg::Mode { mode: PadKind::Xinput, pad_error: None, reason: Some(MODE_REASON_XINPUT_RESTORED.into()) };
+        assert_eq!(rxs[3].try_recv().unwrap(), restored);
+        hub.set_relay(None);
+        assert_eq!(phone().mode, PadKind::Dinput);
+        assert!(phone().pad_note.is_some());
+        let full = ServerMsg::Mode { mode: PadKind::Dinput, pad_error: None, reason: Some(MODE_REASON_XINPUT_FULL.into()) };
+        assert_eq!(rxs[3].try_recv().unwrap(), full);
     }
 
     #[test]
@@ -1183,7 +1397,7 @@ mod tests {
         assert_eq!(plugged[0].state().buttons, buttons::A);
         // O controle antigo foi solto antes de sair.
         assert_eq!(backend.handles()[0].state(), PadState::default());
-        assert_eq!(rx.try_recv().unwrap(), ServerMsg::Mode { mode: PadKind::Dinput, pad_error: None });
+        assert_eq!(rx.try_recv().unwrap(), ServerMsg::Mode { mode: PadKind::Dinput, pad_error: None, reason: None });
         assert_eq!(hub.snapshot().slots[0].device.as_ref().unwrap().mode, PadKind::Dinput);
     }
 
@@ -1393,7 +1607,7 @@ mod tests {
         let created = backend.handles().len();
         hub.apply_input(j.conn_id, &packet(FLAG_DINPUT, 0));
         assert_eq!(backend.handles().len(), created);
-        assert_eq!(rx.try_recv().unwrap(), ServerMsg::Mode { mode: PadKind::Dinput, pad_error: None });
+        assert_eq!(rx.try_recv().unwrap(), ServerMsg::Mode { mode: PadKind::Dinput, pad_error: None, reason: None });
         hub.set_relay(None);
         assert_eq!(backend.plugged()[0].kind, PadKind::Dinput);
     }

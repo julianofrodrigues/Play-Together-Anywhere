@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { FriendStatus, KnownHost } from "../types";
 import { buildPacket, samePacket } from "./friendPacket";
 import { streamViewerActive } from "./useStream";
+import { applyHostLayout } from "./usePadLayout";
 
 /**
  * (v0.5.2) A tela de controle do celular (ControllerView) está aberta e cuida da entrada. Enquanto
@@ -104,6 +105,17 @@ export function useFriend() {
       void invoke("friend_input", { packet: Array.from(packet) }).catch(() => {});
     }, POLL_MS);
   }
+
+  // (v0.5.5) XInput cheio no PC do dono da sala: o controle do app abre direto em D-Input.
+  // `modeNotice` muda a cada aviso do PC, então o layout volta ao D-Input mesmo se o usuário
+  // trocou para XInput com o XInput ainda cheio. Sem aviso (ou fora da sala), vale a preferência.
+  watch(
+    () => [status.value?.forcedDinput ?? false, status.value?.modeNotice ?? 0] as const,
+    ([forced], old) => {
+      if (forced) applyHostLayout("dinput");
+      else if (old?.[0]) applyHostLayout(null);
+    },
+  );
 
   watch(connected, (isConnected) => {
     if (isConnected) startSending();

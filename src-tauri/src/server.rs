@@ -396,7 +396,13 @@ pub(crate) async fn serve_joined(
     on_text: &(dyn Fn(String) + Send + Sync),
 ) {
     let conn = joined.conn_id;
-    let welcome = ServerMsg::Welcome { slot: joined.slot, resume: joined.resume, pad_error: joined.pad_error };
+    let welcome = ServerMsg::Welcome {
+        slot: joined.slot,
+        resume: joined.resume,
+        pad_error: joined.pad_error,
+        mode: joined.mode,
+        reason: joined.reason,
+    };
 
     if ch.tx.send(text(&welcome)).is_ok() {
         let mut bad_packets = 0u32;

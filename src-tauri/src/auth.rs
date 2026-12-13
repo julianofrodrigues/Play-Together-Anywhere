@@ -136,6 +136,12 @@ pub enum Msg {
         resume: String,
         #[serde(default)]
         pad_error: Option<String>,
+        /// (v0.5.5) Modo real do controle virtual no PC do dono da sala (ausente em versões antigas).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        /// (v0.5.5) Por que o PC escolheu o modo (`controllers::MODE_REASON_*`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Slot { slot: u8 },
     #[serde(rename_all = "camelCase")]
@@ -143,6 +149,9 @@ pub enum Msg {
         mode: String,
         #[serde(default)]
         pad_error: Option<String>,
+        /// (v0.5.5) Com motivo, o PC mudou o modo no lugar do aparelho.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Kicked { reason: String },
     Error { code: String, message: String },
@@ -231,13 +240,24 @@ mod tests {
 
     #[test]
     fn messages_roundtrip_as_json() {
-        let m = Msg::Welcome { slot: 2, resume: String::new(), pad_error: None };
+        let m = Msg::Welcome { slot: 2, resume: String::new(), pad_error: None, mode: None, reason: None };
         let json = serde_json::to_string(&m).unwrap();
         assert!(json.contains("\"type\":\"welcome\"") && json.contains("padError"));
         assert_eq!(serde_json::from_str::<Msg>(&json).unwrap(), m);
         // O que o hub envia aos celulares é lido pelo cliente sem alterações.
         let hub_msg = r#"{"type":"welcome","slot":1,"resume":"ab","padError":null}"#;
         assert!(matches!(serde_json::from_str::<Msg>(hub_msg).unwrap(), Msg::Welcome { slot: 1, .. }));
+        // (v0.5.5) O welcome do hub com o modo escolhido pelo PC (XInput cheio).
+        let forced = crate::controllers::ServerMsg::Welcome {
+            slot: 4,
+            resume: String::new(),
+            pad_error: None,
+            mode: crate::gamepad::PadKind::Dinput,
+            reason: Some(crate::controllers::MODE_REASON_XINPUT_FULL.into()),
+        };
+        let parsed = serde_json::from_str::<Msg>(&serde_json::to_string(&forced).unwrap()).unwrap();
+        let Msg::Welcome { mode, reason, .. } = parsed else { panic!("esperava welcome") };
+        assert_eq!((mode.as_deref(), reason.as_deref()), (Some("dinput"), Some("xinputFull")));
         assert!(serde_json::from_str::<Msg>(r#"{"type":"nope"}"#).is_err());
     }
 }

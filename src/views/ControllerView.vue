@@ -129,7 +129,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="pad-view" :data-input="physical ? 'physical' : 'touch'">
+  <div class="pad-view" :data-input="physical ? 'physical' : 'touch'" :data-layout="layout">
     <header class="pad-bar">
       <span class="pad-bar__slot" :class="{ 'pad-bar__slot--off': !status.slot }">
         {{ status.slot ? `P${status.slot}` : "P?" }}
@@ -198,6 +198,19 @@ onUnmounted(() => {
   background: var(--bg-decoration), var(--bg);
   touch-action: none;
   overscroll-behavior: none;
+}
+
+/*
+ * (v0.5.5) Tema Claro + D-Input: a tela inteira do controle (barra, P1-P4, botões da barra e o
+ * controle de toque) usa o azul do layout PlayStation, como a página do controle faz com
+ * `:root[data-theme="light-xbox360"][data-layout="playstation"]` (controller.css). Fica só nesta
+ * tela: o painel do app continua com as cores do tema.
+ */
+html[data-theme="light-xbox360"] .pad-view[data-layout="dinput"] {
+  --accent: #0b5cc4;
+  --accent-bright: #2b7de9;
+  --border-strong: #0b5cc4;
+  --focus-ring: #2b7de9;
 }
 
 .pad-bar {

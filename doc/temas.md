@@ -68,6 +68,18 @@ A página do controle (`src-tauri/controller/`) usa este mesmo `tokens.css`, que
   | `--control-border-width` | 2px no Escuro (contorno reforçado), 1,5px no Claro |
 
 - **Layout PlayStation no tema Claro:** o `controller.css` troca os destaques verdes por azul. Ficam `--accent` e `--border-strong` em `#0B5CC4`, e `--accent-bright` e `--focus-ring` em `#2B7DE9`. O △ fica `#38BDF8` no Escuro e `#0369A1` no Claro. É a única exceção à paleta do PC, e vale só nesse layout. O teste `sem verde no layout PlayStation` garante que nenhum verde sobrou.
+- **(v0.5.5) O mesmo azul no controle do app:** `TouchController.vue` (botões) e `ControllerView.vue` (barra do topo, P1-P4 e botões da barra) usam os mesmos valores com `html[data-theme="light-xbox360"] … [data-layout="dinput"]`. O azul vale só na tela de controle; o painel do app segue a paleta do tema.
+
+### Armadilha: `:global()` em `<style scoped>` (v0.5.5)
+
+Num `<style scoped>` do Vue, `:global(X) .seletor` **não** vira "`.seletor` dentro de X": o Vue troca o seletor inteiro por `X`. Da v0.5.4 até a correção, `TouchController.vue` tinha `:global(html[data-theme="light-xbox360"]) .touch-pad[data-layout="dinput"]`, compilado como só `html[data-theme="light-xbox360"]`. Efeitos no app, no tema Claro:
+
+- o azul do PlayStation (e as cores ✕ ○ □ △ do Claro) valia para o app inteiro, inclusive no layout XInput e no painel do PC;
+- no layout D-Input, os botões de ação ficavam com as cores do tema **Escuro** (`#6EA8FF`, `#F472B6`, `#38BDF8`), diferentes da página web.
+
+Para depender do tema dentro de um componente com escopo, escreva o seletor sem `:global`: `html[data-theme="light-xbox360"] .touch-pad { … }`. O Vue compila para `html[…] .touch-pad[data-v-…]`.
+
+**Efeito visível da correção:** no tema Claro, o painel do app (no PC e no celular) volta ao verde do tema `light-xbox360`, como era até a v0.5.3. O azul fica só no controle em D-Input.
 - Botão pressionado: fundo `--accent` com texto `--on-accent`, o que funciona nos dois temas. **Nunca** mude tamanho ou posição no estado pressionado (`transform`, `width`, `margin`…): isso causava o flicker corrigido na v0.2.1 (veja [historico.md](historico.md)). O teste `o estado pressionado não muda o tamanho nem a posição do botão` falha se isso voltar.
 - A cor da barra do navegador (`<meta name="theme-color">`) acompanha o `--bg` do tema.
 

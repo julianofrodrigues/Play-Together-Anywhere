@@ -93,9 +93,18 @@ Campo `type` define a mensagem.
 
 | `type` | Campos | Quando |
 | --- | --- | --- |
-| `welcome` | `slot` (1 a 4), `resume`, `padError` (texto ou `null`) | Entrada aceita |
+| `welcome` | `slot` (1 a 4), `resume`, `padError` (texto ou `null`), (v0.5.5) `mode` (modo real do controle virtual) e `reason` (opcional) | Entrada aceita |
 | `slot` | `slot` | O slot do aparelho mudou |
-| `mode` | `mode` (`xinput` ou `dinput`), `padError` (texto ou `null`) | O PC aplicou uma troca de modo (v0.2.1) |
+| `mode` | `mode` (`xinput` ou `dinput`), `padError` (texto ou `null`), (v0.5.5) `reason` (opcional) | O PC aplicou uma troca de modo (v0.2.1) |
+
+(v0.5.5) `reason` só aparece quando o PC escolheu o modo no lugar do aparelho. Com `reason`, o aparelho passa a usar `mode` sem gravar como preferência:
+
+| `reason` | Significado |
+| --- | --- |
+| `xinputFull` | As 4 posições XInput do Windows estão ocupadas. O aparelho está em D-Input (DualShock 4) e deve abrir o controle no layout D-Input |
+| `xinputRestored` | Abriu vaga: o aparelho voltou ao XInput que tinha pedido |
+
+Sem `reason`, `mode` só confirma a troca pedida pelo aparelho, como antes. Versões antigas ignoram `mode` no `welcome` e `reason`. Detalhes em [controles.md](controles.md#abertura-direta-em-d-input-no-aparelho-v055).
 | `kicked` | `reason` | Desconectado. A conexão fecha em seguida |
 | `error` | `code`, `message` | Entrada recusada. A conexão fecha em seguida |
 
@@ -162,7 +171,7 @@ Mensagens de texto com `type`:
 | host → amigo | `challenge` | `nonce` (32 hex), `host` (`nick`, `tag`, `publicKey`), `signature` |
 | amigo → host | `joinRequest` | `id` (`nick`, `tag`, `publicKey`), `proof`, `signature` |
 | host → amigo | `pending` | O cartão está na tela do dono |
-| host → amigo | `welcome` | `slot`, `resume` (vazio para amigos), `padError`. A partir daqui valem as mensagens `slot`, `mode`, `kicked` e `error` da seção anterior |
+| host → amigo | `welcome` | `slot`, `resume` (vazio para amigos), `padError`, (v0.5.5) `mode` e `reason`. A partir daqui valem as mensagens `slot`, `mode`, `kicked` e `error` da seção anterior |
 | host → amigo | `rejected` | `reason` |
 | host → amigo | `error` | `code`, `message` |
 

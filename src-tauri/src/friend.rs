@@ -68,12 +68,41 @@ pub struct ClientStatus {
     pub message: Option<String>,
     /// Código que o amigo envia ao dono do PC (só na conexão pela Internet).
     pub answer_code: Option<String>,
+    /// (v0.5.5) O PC do dono da sala pôs este aparelho em D-Input porque o XInput do Windows
+    /// estava cheio. O app abre o controle direto no layout D-Input (sem gravar a preferência).
+    pub forced_dinput: bool,
+    /// (v0.5.5) Conta os avisos de modo do PC. Muda a cada aviso, mesmo com `forced_dinput`
+    /// igual, para o app voltar ao D-Input se o usuário trocou para XInput com o XInput cheio.
+    pub mode_notice: u32,
 }
 
 impl ClientStatus {
     fn idle() -> Self {
-        Self { phase: Phase::Idle, route: None, host: None, slot: None, message: None, answer_code: None }
+        Self {
+            phase: Phase::Idle,
+            route: None,
+            host: None,
+            slot: None,
+            message: None,
+            answer_code: None,
+            forced_dinput: false,
+            mode_notice: 0,
+        }
     }
+
+    /// (v0.5.5) Aplica um aviso de modo do PC (`reason` de `welcome`/`mode`). Sem motivo, nada muda.
+    fn host_mode(&mut self, mode: Option<&str>, reason: Option<&str>) {
+        let Some(reason) = reason else { return };
+        self.forced_dinput = reason == crate::controllers::MODE_REASON_XINPUT_FULL && mode == Some("dinput");
+        self.mode_notice = self.mode_notice.wrapping_add(1);
+    }
+}
+
+/// (v0.5.5) O que o dono da sala respondeu ao aceitar: slot e o aviso de modo, se houver.
+struct Welcomed {
+    slot: u8,
+    mode: Option<String>,
+    reason: Option<String>,
 }
 
 struct Target {
@@ -170,8 +199,19 @@ pub async fn client_handshake(
     ch: &mut Channel,
     expected_host: &PeerId,
     token: Option<&str>,
-    mut on_pending: impl FnMut(),
+    on_pending: impl FnMut(),
 ) -> Result<u8, HandshakeFail> {
+    client_handshake_welcome(identity, ch, expected_host, token, on_pending).await.map(|w| w.slot)
+}
+
+/// (v0.5.5) Igual a `client_handshake`, devolvendo também o aviso de modo do `welcome`.
+async fn client_handshake_welcome(
+    identity: &IdentityService,
+    ch: &mut Channel,
+    expected_host: &PeerId,
+    token: Option<&str>,
+    mut on_pending: impl FnMut(),
+) -> Result<Welcomed, HandshakeFail> {
     let me = identity
         .get()
         .map_err(|e| HandshakeFail::Failed(e.to_string()))?
@@ -202,7 +242,7 @@ pub async fn client_handshake(
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         match recv_msg(ch, left).await? {
             Msg::Pending => on_pending(),
-            Msg::Welcome { slot, .. } => return Ok(slot),
+            Msg::Welcome { slot, mode, reason, .. } => return Ok(Welcomed { slot, mode, reason }),
             Msg::Rejected { reason } => return Err(HandshakeFail::Rejected(reason)),
             Msg::Error { message, .. } => return Err(HandshakeFail::Failed(message)),
             _ => {}
@@ -334,7 +374,7 @@ impl FriendClient {
                 host: Some(target.host.display()),
                 slot: None,
                 message: Some("Procurando o PC na rede local…".into()),
-                answer_code: None,
+                ..ClientStatus::idle()
             };
             (sid, cancel, input_rx)
         };
@@ -363,6 +403,8 @@ impl FriendClient {
             s.message = Some(message);
             s.slot = None;
             s.answer_code = None;
+            // (v0.5.5) Fora da sala, o app volta ao layout que o usuário escolheu.
+            s.forced_dinput = false;
         });
         let mut st = self.lock();
         if st.session.as_ref().map(|s| s.id) == Some(sid) {
@@ -472,7 +514,7 @@ impl FriendClient {
             s.phase = Phase::Connecting;
             s.message = Some("Identificando-se com o seu Nick#ID…".into());
         });
-        let slot = match client_handshake(&self.identity, &mut ch, &target.host, target.token.as_deref(), || {
+        let welcomed = match client_handshake_welcome(&self.identity, &mut ch, &target.host, target.token.as_deref(), || {
             self.update(sid, |s| {
                 s.phase = Phase::WaitingApproval;
                 s.message = Some("Aguardando o dono do PC aceitar a sua entrada…".into());
@@ -488,7 +530,9 @@ impl FriendClient {
         self.update(sid, |s| {
             s.phase = Phase::Connected;
             s.route = Some(route);
-            s.slot = Some(slot);
+            s.slot = Some(welcomed.slot);
+            // (v0.5.5) XInput cheio no PC do dono da sala: o app já abre em D-Input.
+            s.host_mode(welcomed.mode.as_deref(), welcomed.reason.as_deref());
             s.message = Some(match route {
                 LinkKind::Lan => "Conectado pela rede local (LAN Direta).".into(),
                 LinkKind::Internet => "Conectado pela Internet (P2P).".into(),
@@ -520,6 +564,10 @@ impl FriendClient {
                 frame = ch.rx.recv() => match frame {
                     Some(Frame::Text(t)) => match serde_json::from_str::<Msg>(&t) {
                         Ok(Msg::Slot { slot }) => self.update(sid, |s| s.slot = Some(slot)),
+                        // (v0.5.5) Só os avisos com motivo mudam o layout do app.
+                        Ok(Msg::Mode { mode, reason: Some(reason), .. }) => {
+                            self.update(sid, |s| s.host_mode(Some(&mode), Some(&reason)))
+                        }
                         Ok(Msg::Kicked { reason }) => return Outcome::Ended(reason),
                         Ok(
                             m @ (Msg::StreamOffer { .. }
@@ -591,6 +639,27 @@ mod tests {
     use crate::peers::PeerService;
     use crate::protocol::{buttons, PadState};
     use crate::server::LocalServer;
+
+    /// (v0.5.5) Avisos de modo do PC no status que o app lê: XInput cheio liga `forced_dinput`,
+    /// a volta ao XInput desliga, e sem motivo nada muda (confirmações normais de troca).
+    #[test]
+    fn host_mode_notices_drive_the_app_layout() {
+        let mut s = ClientStatus::idle();
+        s.host_mode(Some("xinput"), None);
+        assert_eq!((s.forced_dinput, s.mode_notice), (false, 0));
+        s.host_mode(Some("dinput"), Some("xinputFull"));
+        assert_eq!((s.forced_dinput, s.mode_notice), (true, 1));
+        // O mesmo aviso de novo (o usuário trocou para XInput) muda o contador.
+        s.host_mode(Some("dinput"), Some("xinputFull"));
+        assert_eq!((s.forced_dinput, s.mode_notice), (true, 2));
+        s.host_mode(Some("xinput"), Some("xinputRestored"));
+        assert!(!s.forced_dinput);
+        // Motivo desconhecido (versão futura) não força nada.
+        s.host_mode(Some("dinput"), Some("outro"));
+        assert!(!s.forced_dinput);
+        let json = serde_json::to_string(&ClientStatus::idle()).unwrap();
+        assert!(json.contains(r#""forcedDinput":false"#) && json.contains(r#""modeNotice":0"#), "{json}");
+    }
 
     struct Host {
         peers: Arc<PeerService>,

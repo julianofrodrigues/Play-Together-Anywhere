@@ -218,7 +218,11 @@
   applyTheme();
 
   // ---------------------------------------------------------------- modo XInput / D-Input
-  let mode = pick(local.get("pta.mode"), MODES);
+  // `preferred` é a escolha do usuário (salva e enviada na URL ao conectar). `mode` é o modo em
+  // uso agora: (v0.5.5) com o XInput do PC cheio, o PC põe este controle em D-Input
+  // (`reason: "xinputFull"` no welcome/mode) e `mode` muda sem mexer na preferência salva.
+  let preferred = pick(local.get("pta.mode"), MODES);
+  let mode = preferred;
   const layoutBtn = $("btn-layout");
 
   // Os textos de cada layout estão no HTML (.for-xbox / .for-ps); o CSS
@@ -228,8 +232,26 @@
     layoutBtn.textContent = mode === "dinput" ? "🎮 D-Input (PS)" : "🎮 XInput (Xbox)";
   }
 
+  /**
+   * (v0.5.5) Modo informado pelo PC. No welcome ele é sempre o modo real do controle virtual;
+   * numa mensagem `mode`, só vale quando vem com `reason` (troca decidida pelo PC). Devolve
+   * `true` se o PC pôs este controle em D-Input por falta de vaga no XInput.
+   */
+  function applyHostMode(msg, fromWelcome) {
+    if (!MODES.includes(msg.mode) || (!fromWelcome && !msg.reason)) return false;
+    if (mode !== msg.mode) {
+      mode = msg.mode;
+      applyMode();
+      dirty = true;
+    }
+    return msg.reason === "xinputFull";
+  }
+  const XINPUT_FULL_TEXT =
+    "O PC já tem 4 controles XInput (o limite do Windows). Este controle entrou como D-Input (PlayStation).";
+
   layoutBtn.addEventListener("click", () => {
     mode = mode === "dinput" ? "xinput" : "dinput";
+    preferred = mode;
     local.set("pta.mode", mode);
     applyMode();
     // O próximo pacote leva o novo modo; o PC troca o controle virtual.
@@ -303,7 +325,9 @@
   function connect() {
     clearTimeout(retryTimer);
     // O modo vai na URL para o PC já criar o controle certo (sem um Xbox "fantasma").
-    const q = new URLSearchParams({ cid: clientId, name: myName(), mode });
+    // (v0.5.5) Pede a preferência do usuário: se o PC tinha posto D-Input por falta de vaga,
+    // a reconexão tenta o XInput de novo (o welcome diz o modo que ficou).
+    const q = new URLSearchParams({ cid: clientId, name: myName(), mode: preferred });
     let used;
     if (resume) {
       q.set("resume", resume);
@@ -343,7 +367,13 @@
           session.set("pta.resume", resume);
           pin = null;
           setSlot(msg.slot);
-          setWarning(msg.padError ? `O PC não conseguiu criar o controle virtual: ${msg.padError}` : null);
+          {
+            // (v0.5.5) O controle abre direto no modo que o PC usou (D-Input se o XInput está cheio).
+            const full = applyHostMode(msg, true);
+            setWarning(
+              msg.padError ? `O PC não conseguiu criar o controle virtual: ${msg.padError}` : full ? XINPUT_FULL_TEXT : null,
+            );
+          }
           showPad();
           dirty = true;
           vibrate(30);
@@ -352,9 +382,16 @@
           setSlot(msg.slot);
           vibrate([20, 40, 20]);
           break;
-        case "mode":
-          setWarning(msg.padError ? `O PC não conseguiu trocar o tipo de controle: ${msg.padError}` : null);
+        case "mode": {
+          // (v0.5.5) Com `reason`, o PC trocou o modo: "xinputFull" (foi para D-Input) ou
+          // "xinputRestored" (abriu vaga e voltou ao XInput pedido).
+          const full = applyHostMode(msg, false);
+          if (full) vibrate([20, 40, 20]);
+          setWarning(
+            msg.padError ? `O PC não conseguiu trocar o tipo de controle: ${msg.padError}` : full ? XINPUT_FULL_TEXT : null,
+          );
           break;
+        }
         case "kicked":
           terminal = true;
           resume = null;

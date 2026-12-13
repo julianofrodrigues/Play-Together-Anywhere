@@ -320,8 +320,24 @@ O Windows tem 4 posições XInput para o sistema inteiro. Manetes físicas, os c
 
 - A conferência é feita antes de criar o controle. Depois, as 4 posições ocupadas incluiriam o próprio controle novo, e num ViGEmBus antigo que não informa a posição (`xinput_index` sempre vazio) o 4º controle, visível para o jogo, viraria DS4 por engano.
 - Com o XInput cheio antes, `Hub::xinput_index_of` consulta a posição de novo até `XINPUT_INDEX_RETRIES` (5) vezes, a cada 20 ms. Sem o XInput cheio, não há espera.
-- O `mode` do aparelho continua o que ele pediu (XInput). `pad_kind` do slot também, então o slot não é recriado a cada pacote. Uma troca de modo ou de slot chama `ensure_pad` de novo e tenta o XInput outra vez.
-- O jogador não recebe aviso no aparelho dele; o aviso aparece só no painel de quem transmite.
+- Com o DS4 no slot, o `mode` do aparelho **passa a ser `dinput`** (`Device::settle_mode`) e `forced_dinput` fica ligado. O painel mostra "D-Input (PS4)" e o aviso `padNote`.
+
+#### Abertura direta em D-Input no aparelho (v0.5.5)
+
+O aparelho é avisado e abre o controle já no layout D-Input (✕ ○ □ △, L1/L2/R1/R2), na página web e no app:
+
+| Momento | Mensagem do PC | O que o aparelho faz |
+| --- | --- | --- |
+| Entrada com o XInput cheio | `welcome` com `mode: "dinput"` e `reason: "xinputFull"` | Abre direto em D-Input e mostra o aviso. Nada é gravado como preferência |
+| XInput fica cheio numa troca de slot, de modo ou no fim do repasse | `mode` com `mode: "dinput"` e `reason: "xinputFull"` | Troca para D-Input na hora |
+| O usuário troca para XInput à mão com o XInput ainda cheio | `mode` com `reason: "xinputFull"` de novo (no máximo 1 por segundo) | Volta ao D-Input. O DS4 nunca é recriado |
+| Abre vaga e o aparelho pede XInput (troca de modo, de slot ou reconexão) | `mode` com `mode: "xinput"` e `reason: "xinputRestored"` | Volta ao XInput |
+
+- **Preferência do usuário:** continua a que ele escolheu (`pta.mode` na página web, `pta.padLayout` no app). A página web envia a preferência na URL ao reconectar (`preferred` em `controller.js`); o app guarda a preferência separada do layout em uso (`usePadLayout.ts`, `applyHostLayout`). Ao sair da sala, o app volta à preferência.
+- **App:** `friend.rs` lê `reason` do `welcome` e do `mode` e publica `forcedDinput` e `modeNotice` no status da sala. `useFriend.ts` aplica no layout, que vale para a tela de controle, o Remote Play e a manete física nativa (`native_pad_layout`).
+- **Clientes que não entendem o aviso** (PC amigo pela Gamepad API, player de transmissão, versões antigas) continuam mandando pacotes XInput. O hub mantém o DS4 sem recriar e sem repetir o aviso: ele só é repetido para quem já mandou pacotes em D-Input depois do aviso (`forced_ack`).
+- **Repasse (celular pareado num aparelho que assiste):** enquanto repassado, o D-Input forçado sai (o XInput deste PC não importa) e o aparelho recebe `xinputRestored`. Quando o repasse termina, a regra vale de novo.
+- Uma troca de modo ou de slot com o XInput ainda cheio mantém o DS4 que já está no slot (`ensure_pad`), em vez de desconectar e reconectar (o jogo veria o controle sumir).
 - Jogos só XInput continuam limitados a 4 controles. O DS4 funciona em jogos com suporte a PlayStation (DirectInput, SDL, Steam Input).
 - `XboxPad` e `Ds4Pad` implementam `Send` manualmente (`unsafe`). Os handles do Windows podem trocar de thread, e todo acesso passa pelo mutex do Hub.
 - O `MockBackend` registra o tipo de cada controle criado e se ele ainda está plugado. É isso que os testes de troca de modo verificam.

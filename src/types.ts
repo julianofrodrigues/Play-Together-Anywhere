@@ -48,6 +48,7 @@ export interface ControllerDevice {
   /**
    * (v0.5.5) Aviso sobre o controle virtual do slot. Hoje: o XInput do Windows estava cheio
    * (4 posições) e o jogador entrou como DualShock 4. Opcional: versões antigas não mandam.
+   * (v0.5.5) Nesse caso `mode` já vem "dinput" (o modo do aparelho passou a ser D-Input).
    */
   padNote?: string | null;
   /** (v0.5.4) Os comandos deste celular vão para a transmissão que este aparelho assiste. */
@@ -236,4 +237,8 @@ export interface FriendStatus {
   slot: number | null;
   message: string | null;
   answerCode: string | null;
+  /** (v0.5.5) O PC da sala pôs este aparelho em D-Input (XInput do Windows cheio). */
+  forcedDinput?: boolean;
+  /** (v0.5.5) Muda a cada aviso de modo do PC (veja `useFriend.ts`). */
+  modeNotice?: number;
 }
