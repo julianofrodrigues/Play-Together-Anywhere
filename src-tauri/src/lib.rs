@@ -7,6 +7,7 @@ mod gamepad;
 mod identity;
 mod invite;
 mod native_pad;
+mod pad_link;
 mod pad_touch;
 mod peers;
 mod protocol;
@@ -36,6 +37,8 @@ pub const PEERS_EVENT: &str = "peers-changed";
 pub const FRIEND_EVENT: &str = "friend-status";
 /// Transmissão de tela: pares conectados, transmissão enviada e recebida (v0.4.0).
 pub const STREAM_EVENT: &str = "stream-changed";
+/// (v0.5.6) Modo controle direto pelo QR Code do PC (`pad_link.rs`).
+pub const PAD_LINK_EVENT: &str = "pad-link-status";
 
 /// (v0.5.2) A manete física lida pelo código nativo (Android InputManager / iOS GameController)
 /// vai direto para a sala do amigo, sem passar pela WebView. Com a WebView pausada (tela apagando,
@@ -44,7 +47,7 @@ pub const STREAM_EVENT: &str = "stream-changed";
 /// (v0.5.3) Durante o Remote Play, o mesmo pacote também vai para a interface (evento
 /// `native-pad-input`), que o envia pelo canal "input" da transmissão. Veja `native_pad.rs`.
 #[cfg(mobile)]
-fn connect_native_pad(app: tauri::AppHandle, friend: Arc<FriendClient>) {
+fn connect_native_pad(app: tauri::AppHandle, friend: Arc<FriendClient>, pad_link: Arc<pad_link::PadLink>) {
     use std::sync::atomic::{AtomicU16, Ordering};
     let seq = AtomicU16::new(0);
     tauri_plugin_pta_controller::set_input_sink(move |p| {
@@ -64,6 +67,8 @@ fn connect_native_pad(app: tauri::AppHandle, friend: Arc<FriendClient>) {
             let _ = app.emit(native_pad::NATIVE_PAD_EVENT, forwarded);
         }
         let _ = friend.send_native_input(raw.connected, packet.to_vec());
+        // (v0.5.6) Modo controle direto (QR Code do PC): sem sessão ativa, não faz nada.
+        pad_link.send_native_input(raw.connected, packet.to_vec());
     });
 }
 
@@ -188,13 +193,20 @@ pub fn run() {
 
             let friend = FriendClient::new(identity.clone(), trust, Some(net_path));
             friend.set_stream(stream.clone());
+            // (v0.5.6) Modo controle direto: QR Code do PC, sem identidade nem sala de amigo.
+            let pad_link = pad_link::PadLink::new();
+            let handle = app.handle().clone();
+            pad_link.set_listener(move |status| {
+                let _ = handle.emit(PAD_LINK_EVENT, status);
+            });
             #[cfg(mobile)]
-            connect_native_pad(app.handle().clone(), friend.clone());
+            connect_native_pad(app.handle().clone(), friend.clone(), pad_link.clone());
             let handle = app.handle().clone();
             friend.set_listener(move |status| {
                 let _ = handle.emit(FRIEND_EVENT, status);
             });
 
+            app.manage(pad_link);
             app.manage(server);
             app.manage(peers);
             app.manage(friend);
@@ -243,6 +255,10 @@ pub fn run() {
             pad_touch::hub_mobile_set,
             native_pad::native_pad_forward,
             native_pad::native_pad_layout,
+            pad_link::pad_link_connect,
+            pad_link::pad_link_leave,
+            pad_link::pad_link_input,
+            pad_link::pad_link_status,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao montar o Play Together Anywhere")

@@ -79,6 +79,21 @@ Com os 4 slots cheios, um celular que entra por QR Code expulsa o **último** qu
 - A chave é revogada quando o PC desconecta o celular. A chave nova é emitida a cada entrada.
 - As chaves ficam só em memória e não têm prazo. Fechar o app apaga todas.
 
+## Modo controle direto no app (v0.5.6)
+
+O app do celular pode entrar no hub como a página do navegador: lendo o QR Code do **Conectar Controle Celular**, sem identidade, convite ou sala de amigo (`src-tauri/src/pad_link.rs`, `src/components/mobile/DirectController.vue`). Para o PC, o aparelho é um celular pareado por QR Code (`PairMethod::Qr`): mesma prioridade de slot, mesmo limite de sala, mesmo **Desconectar**.
+
+| Item | Regra |
+| --- | --- |
+| QR Code aceito | Só o formato do PC: `http://<IPv4>:<porta>/?t=<token hex>` (`parse_pairing_url`). Convite `pta1:` ou outro texto recebe uma mensagem dizendo qual botão usar (`padLinkQr.ts`) |
+| Endereço | Só rede local: IPs privados, link-local, `100.64.0.0/10` (VPN/CGNAT) e o próprio aparelho. Um QR Code que aponte para a Internet é recusado |
+| Conexão | WebSocket do Rust para `/ws?cid=app-…&name=…&mode=…&t=…`, sem `Origin` (cliente que não é navegador) e com o Nagle desligado (`connect_async_with_config(.., true)`) |
+| Envio | O último pacote a cada mudança e a cada 1 s (o servidor derruba quem fica 5 s mudo). O pacote neutro inicial já leva o bit do modo pedido |
+| Retomada | Depois do `welcome`, quedas de rede reconectam sozinhas com a chave de retomada (até 5 tentativas, 800 ms entre elas), no mesmo slot. `kicked` (desconectado no PC) encerra sem reconectar |
+| Manete física | A manete lida pelo código nativo vai do Rust direto para esta conexão e tem prioridade sobre o toque, como na sala de um amigo |
+| XInput cheio | Os avisos `mode`/`reason` do PC mudam o layout do app para D-Input, como na sala de um amigo (`forcedDinput`) |
+| Segundo plano | Conectado, abre a mesma sessão de controle (Foreground Service, tela bloqueada). A sessão só fecha quando nem a sala do amigo nem o modo direto precisam dela (`holdControllerSession`) |
+
 ## Mesmo aparelho, duas conexões
 
 Se o mesmo `cid` entra de novo (outra aba, reconexão rápida), a conexão antiga recebe `kicked` e a nova ocupa o mesmo slot. O fechamento tardio da conexão antiga é ignorado e não derruba a nova.

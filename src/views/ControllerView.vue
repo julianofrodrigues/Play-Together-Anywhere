@@ -32,7 +32,11 @@ import { usePadLayout } from "../composables/usePadLayout";
  * - A manete desconectou: os botões da tela voltam na hora, na mesma sessão e no mesmo slot.
  * - 🔒 Tela bloqueada: Modo Economia OLED (tela preta, brilho mínimo, toques bloqueados).
  */
-const props = defineProps<{ status: FriendStatus }>();
+/**
+ * (v0.5.6) `direct`: modo controle direto pelo QR Code do PC (`DirectController.vue`). Muda só para
+ * onde vão os pacotes (`pad_link_input` em vez de `friend_input`) e os textos; o resto é igual.
+ */
+const props = withDefaults(defineProps<{ status: FriendStatus; direct?: boolean }>(), { direct: false });
 const emit = defineEmits<{ close: []; leave: [] }>();
 
 const native = useNativePad();
@@ -54,7 +58,7 @@ function send(raw: Uint8Array): void {
   const packet = withLayout(raw, layout.value);
   if (samePacket(lastPacket, packet)) return;
   lastPacket = packet;
-  void invoke("friend_input", { packet: Array.from(packet) }).catch(() => {});
+  void invoke(props.direct ? "pad_link_input" : "friend_input", { packet: Array.from(packet) }).catch(() => {});
 }
 
 function firstGamepad(): Gamepad | null {
@@ -75,7 +79,11 @@ function pollGamepadApi(): void {
 // ------------------------------------------------------------ estado da tela
 const physical = computed(() => native.nativeActive.value || fallbackName.value !== null);
 const padName = computed(() => native.primary.value?.name ?? fallbackName.value ?? "Manete");
-const statusLine = computed(() => sessionText(props.status) + (physical.value ? ` · ${padName.value}` : ""));
+const statusLine = computed(
+  () =>
+    (props.direct ? `${props.status.slot ? `P${props.status.slot}` : "Controle"} no ${props.status.host ?? "PC"}` : sessionText(props.status)) +
+    (physical.value ? ` · ${padName.value}` : ""),
+);
 /** Android sem o Foreground Service, ou iOS: com a tela bloqueada o controle pode parar. */
 const lockHint = computed(() => native.available.value && native.background.value === false);
 
@@ -158,7 +166,7 @@ onUnmounted(() => {
       <ThemeToggle class="chip" />
       <button class="chip" type="button" @click="oled = true">🔒 Tela bloqueada</button>
       <button class="chip" type="button" @click="guarded('close')">✕ Fechar</button>
-      <button class="chip chip--danger" type="button" @click="guarded('leave')">Sair da sala</button>
+      <button class="chip chip--danger" type="button" @click="guarded('leave')">{{ direct ? "Desconectar" : "Sair da sala" }}</button>
     </header>
 
     <!-- Some suavemente quando a manete conecta; volta na hora quando ela desconecta. -->

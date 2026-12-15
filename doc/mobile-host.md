@@ -39,7 +39,7 @@ Outros celulares (Hub) -- pacotes de controle --> controllers.rs --tap--> pad_to
 
 ## 2. Mouse do PC na tela do celular
 
-Fluxo: o dono liga **Permitir que o mouse do PC toque a tela** (`stream_touch_control`), o celular avisa os players por `{"type":"caps","touch":true}` (reenviado a cada 2 s, porque o canal não retransmite), e o player mostra **🖱️ Mouse na tela**.
+Fluxo: o dono liga **Permitir que o mouse do PC toque a tela** (`stream_touch_control`), o celular avisa os players por `{"type":"caps","touch":true}` (reenviado a cada 1 s desde a v0.5.6, porque o canal não retransmite), e o player mostra **🖱️ Mouse na tela**.
 
 Mensagens do player (texto no canal "input", até 256 bytes), coordenadas **normalizadas** 0 a 1 sobre a imagem transmitida:
 
@@ -67,6 +67,16 @@ Mensagens do player (texto no canal "input", até 256 bytes), coordenadas **norm
 No Android 13 ou mais novo, um app instalado fora da Play Store (APK) tem a opção **Acessibilidade** bloqueada ("Configuração restrita"). Libere em Configurações > Apps > Play Together Anywhere > menu de três pontos > **Permitir configurações restritas**, e só então ligue o serviço.
 
 **Como o toque é executado** (`TouchInjectorService`): o Android só aceita gestos prontos. Cada lote de eventos vira um gesto curto com todos os dedos ainda na tela (`willContinue` + `continueStroke`, API 26+), e o próximo só sai quando o anterior termina. No Android 7 (API 24 e 25) não há continuação: o dedo vira um toque novo a cada gesto (arrastar fica entrecortado).
+
+### (v0.5.6) Atraso alto e quedas na rede local: diagnóstico e correção
+
+| Sintoma | Causa | Correção |
+| --- | --- | --- |
+| Atraso alto e "rajadas" de toque, conexão que cai sozinha com o jogo na frente | A captura (`ScreenCaptureService`) não segurava trava de Wi-Fi. Com o app em segundo plano, o Android põe o rádio em economia de energia (acorda só a cada beacon do roteador): pacotes chegam em grupos, com centenas de ms de atraso, e a conexão pode ficar sem resposta tempo bastante para o player reconectar. O modo controle (`PadSessionService`) já segurava a trava | Enquanto transmite, a captura segura `WIFI_MODE_FULL_HIGH_PERF` e, no Android 10+, `WIFI_MODE_FULL_LOW_LATENCY`. Soltas ao parar |
+| O arrastar fica atrás do mouse (cada vez mais) | A duração de cada trecho do gesto era "tempo desde o último envio". Como o próximo só sai quando o anterior termina, esse tempo inclui a duração do trecho anterior: os trechos cresciam até o limite de 80 ms | 16 ms com o dedo andando e 48 ms com o dedo parado (segurando). A lógica de clique, toque longo e arrastar não mudou |
+| O botão **🖱️ Mouse na tela** desliga sozinho | O aviso `caps` ia a cada 2 s num canal sem retransmissão; 3 perdidos seguidos (Wi-Fi em economia) passavam do limite de 6,5 s | `caps` a cada 1 s: precisam se perder 6 seguidos |
+
+Também saiu o log por lote de toques no `ControllerPlugin.touch` (dezenas por segundo no logcat com o mouse andando).
 
 ## 3. Hub Multi-Controles
 

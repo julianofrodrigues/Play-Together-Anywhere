@@ -14,6 +14,19 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// (v0.5.6) Assinatura do APK de release. Os dados ficam em src-tauri/gen/android/keystore.properties
+// (fora do Git: `keystore.properties` e `*.jks` estão no .gitignore), criado por
+// scripts/build-apk.ps1. Sem o arquivo, o release sai sem assinatura, como antes.
+val keystoreProperties = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+val hasReleaseKey = listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all {
+    !keystoreProperties.getProperty(it).isNullOrBlank()
+}
+
 android {
     compileSdk = 37
     namespace = "org.playtogetheranywhere.app"
@@ -24,6 +37,16 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,6 +62,7 @@ android {
             }
         }
         getByName("release") {
+            if (hasReleaseKey) signingConfig = signingConfigs.getByName("release")
             optimization {
                enable = true
             }

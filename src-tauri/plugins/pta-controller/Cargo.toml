@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-pta-controller"
-version = "0.5.5"
+version = "0.5.6"
 description = "Play Together Anywhere: manete física nativa (Android InputManager / iOS GameController), Foreground Service com tela bloqueada, Modo Economia OLED e (v0.5.5) captura de tela/áudio e execução de toques"
 edition = "2021"
 rust-version = "1.77"

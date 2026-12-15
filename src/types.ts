@@ -250,6 +250,17 @@ export interface ViewerOffer {
   iceServers: { urls: string[]; username?: string; credential?: string }[];
 }
 
+/** (v0.5.6) Espelha `PadLinkStatus` em src-tauri/src/pad_link.rs (modo controle direto). */
+export interface PadLinkStatus {
+  phase: "idle" | "connecting" | "connected" | "reconnecting" | "error" | "ended";
+  /** Endereço do PC (`192.168.0.10`). */
+  host: string | null;
+  slot: number | null;
+  message: string | null;
+  forcedDinput: boolean;
+  modeNotice: number;
+}
+
 /** Espelha `ClientStatus` em src-tauri/src/friend.rs. */
 export interface FriendStatus {
   phase: FriendPhase;

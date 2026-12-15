@@ -18,6 +18,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -174,8 +175,45 @@ class ScreenCaptureService : Service() {
         )
         (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).registerDisplayListener(displayListener, main)
         ScreenBridge.info(w, h)
+        acquireWifiLocks()
         val audio = withAudio && startAudio(mp)
         return Started(w, h, audio)
+    }
+
+    // ------------------------------------------------------------------ Wi-Fi
+
+    private var highPerfLock: WifiManager.WifiLock? = null
+    private var lowLatencyLock: WifiManager.WifiLock? = null
+
+    /**
+     * (v0.5.6) Wi-Fi sem economia de energia enquanto a tela é transmitida. Sem isto, com o jogo na
+     * frente (o app em segundo plano), o rádio do tablet "cochila" entre os beacons do roteador:
+     * os pacotes do mouse do PC chegam em rajadas (atraso alto) e a conexão pode cair por falta de
+     * resposta. O modo controle (`PadSessionService`) já fazia o mesmo. Os dois travas juntas: a de
+     * baixa latência (Android 10+) só vale com o app na frente, e a de alto desempenho cobre o resto.
+     */
+    @Suppress("DEPRECATION")
+    private fun acquireWifiLocks() {
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+        runCatching {
+            if (highPerfLock == null) {
+                highPerfLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "pta:capture").apply { setReferenceCounted(false) }
+            }
+            if (highPerfLock?.isHeld == false) highPerfLock?.acquire()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (lowLatencyLock == null) {
+                    lowLatencyLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "pta:capture-ll").apply { setReferenceCounted(false) }
+                }
+                if (lowLatencyLock?.isHeld == false) lowLatencyLock?.acquire()
+            }
+        }.onFailure { Log.w(TAG, "trava de Wi-Fi indisponível", it) }
+    }
+
+    private fun releaseWifiLocks() {
+        highPerfLock?.let { if (it.isHeld) runCatching { it.release() } }
+        lowLatencyLock?.let { if (it.isHeld) runCatching { it.release() } }
+        highPerfLock = null
+        lowLatencyLock = null
     }
 
     /**
@@ -308,6 +346,7 @@ class ScreenCaptureService : Service() {
         runCatching { display?.release() }
         encoder?.release()
         runCatching { projection?.stop() }
+        releaseWifiLocks()
         projection = null
         display = null
         encoder = null

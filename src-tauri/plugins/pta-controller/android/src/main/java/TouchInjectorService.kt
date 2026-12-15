@@ -107,7 +107,6 @@ class TouchInjectorService : AccessibilityService() {
         /** Toques e deslizes prontos (cliques), enviados no próximo gesto. */
         private val oneShots = ArrayList<GestureDescription.StrokeDescription>()
         private var busy = false
-        private var lastDispatch = 0L
         private val maxStrokes = GestureDescription.getMaxStrokeCount()
         private val holdTick = Runnable { promote() }
 
@@ -186,8 +185,6 @@ class TouchInjectorService : AccessibilityService() {
         private fun flush() {
             val builder = GestureDescription.Builder()
             var strokes = 0
-            val now = SystemClock.uptimeMillis()
-            val duration = (now - lastDispatch).coerceIn(MIN_STROKE_MS, MAX_STROKE_MS)
             val ended = ArrayList<Int>()
             for ((id, f) in fingers) {
                 if (!f.started || strokes >= maxStrokes) continue
@@ -196,6 +193,12 @@ class TouchInjectorService : AccessibilityService() {
                     lineTo(f.tx, f.ty)
                 }
                 val keepDown = !f.ending
+                // (v0.5.6) Duração do trecho: curta com o dedo andando (a tela acompanha o mouse quase
+                // na hora) e um pouco maior com o dedo parado (mantém o toque sem gastar a thread).
+                // Antes era "tempo desde o último envio", que inclui a duração do trecho anterior:
+                // cada trecho ficava maior que o outro até o limite de 80 ms, e o arrastar atrasava.
+                val moving = f.tx != f.x || f.ty != f.y
+                val duration = if (moving || f.ending) MIN_STROKE_MS else HOLD_STROKE_MS
                 val prev = f.stroke
                 val stroke = try {
                     when {
@@ -222,7 +225,6 @@ class TouchInjectorService : AccessibilityService() {
                 strokes++
             }
             if (strokes == 0) return
-            lastDispatch = now
             busy = true
             Stats.sent++
             val ok = service.dispatchGesture(
@@ -283,8 +285,10 @@ class TouchInjectorService : AccessibilityService() {
             const val TAP_MS = 50L
             const val SWIPE_MIN_MS = 60L
             const val SWIPE_MAX_MS = 400L
+            /** Trecho com o dedo andando (um quadro de 60 Hz). */
             const val MIN_STROKE_MS = 16L
-            const val MAX_STROKE_MS = 80L
+            /** Trecho com o dedo parado na tela (segurando). */
+            const val HOLD_STROKE_MS = 48L
         }
     }
 }

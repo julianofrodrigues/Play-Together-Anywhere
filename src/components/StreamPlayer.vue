@@ -46,7 +46,7 @@ const needsClick = ref(false);
 const controlsVisible = ref(true);
 /**
  * (v0.5.5) O celular que transmite permitiu que o mouse toque a tela dele (aviso `caps` no canal
- * "input", reenviado a cada 2 s). `touchOn` é a escolha de quem assiste de usar o mouse assim.
+ * "input", reenviado a cada 1 s desde a v0.5.6). `touchOn` é a escolha de quem assiste de usar o mouse assim.
  */
 const touchAllowed = ref(false);
 const touchOn = ref(false);

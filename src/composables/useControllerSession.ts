@@ -25,10 +25,27 @@ export function useControllerSession(
   void watchNativePads();
   watch(
     () => [connected.value, status.value?.slot ?? null, status.value?.host ?? null] as const,
-    ([isConnected]) => {
-      if (isConnected) void startControllerSession(SESSION_TITLE, sessionText(status.value));
-      else void stopControllerSession();
-    },
+    ([isConnected]) => holdControllerSession("friend", isConnected, sessionText(status.value)),
     { immediate: true },
   );
+}
+
+/**
+ * (v0.5.6) Quem está usando a sessão de controle: a sala de um amigo (`friend`) e o modo controle
+ * direto (`pad-link`). A sessão abre com o primeiro e só fecha quando nenhum dos dois precisa dela,
+ * para um não desligar o Foreground Service do outro.
+ */
+const holders = new Map<string, string>();
+
+export function holdControllerSession(owner: string, on: boolean, text: string): void {
+  if (!isMobile) return;
+  if (on) holders.set(owner, text);
+  else holders.delete(owner);
+  if (holders.size > 0) {
+    // Abre ou só atualiza o texto da notificação (o último dono que mudou).
+    void startControllerSession(SESSION_TITLE, on ? text : [...holders.values()].pop() ?? text);
+  } else {
+    // Igual a antes: ninguém precisa mais, a sessão fecha.
+    void stopControllerSession();
+  }
 }

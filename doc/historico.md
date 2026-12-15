@@ -1,5 +1,48 @@
 # Histórico
 
+## v0.5.6: modo controle direto, mouse estável no tablet, APK leve e ícone no Windows
+
+Versão `0.5.6` em `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json` e no plugin `pta-controller`. Nenhum comportamento antigo mudou: a sala de um amigo, a página do controle no navegador, o Remote Play e o protocolo continuam iguais. Versões 0.5.x conversam com a 0.5.6.
+
+### Ícone do atalho no Windows
+
+**Sintoma:** num PC o atalho mostrava o ícone novo; em outro, o ícone padrão do Tauri.
+
+**Causa:** não era a configuração. O `icon.ico` tem os 6 tamanhos (16 a 256 px). Mas (1) `scripts/package-release.ps1` copiava para `release\v<versão>\` **todos** os instaladores de `src-tauri\target\release\bundle\`, da 0.2.0 até a atual, e o README mandava baixar o da 0.4.4, ainda com o ícone padrão; e (2) instalando por cima de uma versão antiga (mesmo caminho do `.exe`), o Windows mantém o ícone do atalho no cache.
+
+**Correção:**
+- `package-release.ps1` copia só os instaladores da versão do `tauri.conf.json` e apaga de `release\v<versão>\` os de outras versões que tenham sobrado.
+- Correção no mesmo script: o `SHA256SUMS.txt` nunca era gerado (`Get-ChildItem $out -Exclude …` sem curinga não lista nada no PowerShell 5.1). Conferido numa cópia isolada com instaladores de três versões.
+- `src-tauri/windows/installer-hooks.nsh` (`bundle.windows.nsis.installerHooks`): depois de instalar, `SHChangeNotify(SHCNE_ASSOCCHANGED)` e `ie4uinit.exe -show` fazem o Explorer recarregar os ícones. `installerIcon` aponta para o mesmo `icon.ico`.
+- README: links de download da 0.5.6.
+
+### Mouse do PC no tablet (rede local): atraso e quedas
+
+Diagnóstico e números em [mobile-host.md](mobile-host.md#v056-atraso-alto-e-quedas-na-rede-local-diagnóstico-e-correção). Em resumo:
+- `ScreenCaptureService` segura `WifiLock` (alto desempenho e, no Android 10+, baixa latência) enquanto transmite. Sem isso, com o jogo na frente, o Wi-Fi entrava em economia de energia.
+- `TouchInjectorService`: o trecho do arrastar dura 16 ms (andando) ou 48 ms (parado), em vez de crescer até 80 ms. Clique, toque longo e arrastar continuam com a mesma lógica.
+- `caps` a cada 1 s (`sender.rs`, `CAPS_INTERVAL`), em vez de 2 s.
+- Sem log por lote de toques no `ControllerPlugin.touch`.
+
+### Modo controle direto (scan próprio, sem conta nem sala)
+
+- **Rust** `pad_link.rs`: lê o QR Code do PC, conecta ao `/ws` como a página do navegador, mantém o último estado a cada 1 s, reconecta pela chave de retomada, recebe `slot`/`mode`/`kicked`, e dá prioridade à manete física nativa. Comandos `pad_link_connect`, `pad_link_input`, `pad_link_leave`, `pad_link_status` e evento `pad-link-status`.
+- **Frontend** `DirectController.vue` (painel **🎮 Modo controle**, na tela de boas-vindas e no painel, só no celular), `usePadLink.ts`, `padLinkQr.ts`. A tela de controle é a mesma `ControllerView.vue`, com a propriedade `direct` (muda o comando de envio e o texto do botão de saída).
+- **Sessão de controle compartilhada** (`holdControllerSession`): a sala do amigo e o modo direto não desligam o Foreground Service um do outro. Para a sala, o comportamento é o mesmo de antes.
+- Detalhes e regras de segurança: [controles.md](controles.md#modo-controle-direto-no-app-v056).
+
+### APK de release leve
+
+- `scripts/build-apk.ps1`: release, `--split-per-abi`, alvos `aarch64` e `armv7` por padrão, assinatura e cópia para `release\v<versão>\android\` com `SHA256SUMS.txt`.
+- `gen/android/app/build.gradle.kts`: `signingConfig` de release lido de `keystore.properties` (fora do Git). Sem o arquivo, nada muda.
+- O APK de ~1 GB era o de depuração (símbolos, sem otimização, 4 arquiteturas). Explicação em [mobile.md](mobile.md#apk-de-release-leve-e-assinado-v056).
+
+### Testes
+
+- `cargo test --lib`: 7 testes novos em `pad_link.rs`, dois deles de ponta a ponta com o servidor real do PC (`LocalServer` + `MockBackend`): entrar só com o QR Code, botões no controle virtual, prioridade da manete física, desconectar pelo PC, QR Code vencido, sair libera o slot.
+- `tests/pad-link.test.mjs`: reconhecimento do QR Code e conversão do status para a tela de controle.
+- Resultados em [testes.md](testes.md).
+
 ## v0.5.5: celular Host (Etapa 5.4), 4º jogador de fora, abertura direta em D-Input e tema Claro do controle no app
 
 Versão `0.5.5` em `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json` e no plugin `pta-controller`. O build e o `git push` são feitos pelo mantenedor.

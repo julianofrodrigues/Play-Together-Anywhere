@@ -298,7 +298,7 @@ class ControllerPlugin(private val activity: Activity) : Plugin(activity), Input
             return
         }
         val events = invoke.parseArgs(TouchArgs::class.java).events
-        android.util.Log.d("PtaTouch", "recebidos ${events.size} evento(s) de toque")
+        // (v0.5.6) Sem log por lote: com o mouse andando são dezenas por segundo no logcat.
         service.inject(events.map { TouchInjectorService.Ev(it.id, it.action, it.x, it.y) })
         invoke.resolve()
     }

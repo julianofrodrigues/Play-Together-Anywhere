@@ -5,7 +5,7 @@
 </p>
 
 
-**Versão: v0.5.5** (o celular como Host: transmite a tela e o som para o PC ou a TV, o mouse do PC toca a tela do celular, e outros celulares viram controles no Hub). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+**Versão: v0.5.6** (modo controle direto pelo QR Code, mouse do PC mais estável e rápido no tablet, APK de release leve e ícone do app corrigido no Windows). A v0.5.5 trouxe o celular como Host: transmite a tela e o som para o PC ou a TV, o mouse do PC toca a tela do celular e outros celulares viram controles no Hub. O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
 
 **Autor:** Juliano Ferreira Rodrigues. © Juliano Ferreira Rodrigues, licença MIT (veja [Licença](#licença)).
 
@@ -19,8 +19,10 @@ O app transforma até 4 celulares em controles para o PC. Para o jogo, cada celu
 
 Você não precisa instalar Node, Rust nem nada de programação.
 
+### No PC (Windows)
+
 1. Abra a página **[Releases](../../releases/latest)** do projeto.
-2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.4.4_x64-setup.exe`**.
+2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.5.6_x64-setup.exe`**.
 3. Dê dois cliques no arquivo baixado e siga o instalador.
    - Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo**. O aviso aparece porque o app ainda não tem assinatura digital paga.
 4. Abra o **Play Together Anywhere** pelo menu Iniciar.
@@ -28,14 +30,48 @@ Você não precisa instalar Node, Rust nem nada de programação.
 
 | Arquivo | Para quem |
 | --- | --- |
-| `Play Together Anywhere_0.4.4_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
-| `Play Together Anywhere_0.4.4_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
-| `Play Together Anywhere 0.4.4 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
+| `Play Together Anywhere_0.5.6_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
+| `Play Together Anywhere_0.5.6_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
+| `Play Together Anywhere 0.5.6 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
 | `SHA256SUMS.txt` | Opcional: confere se o download não foi corrompido |
+
+**O atalho ficou com o ícone antigo?** Até a v0.5.5, a página de Releases e o pacote de release tinham também instaladores de versões antigas (com o ícone padrão do Tauri), e o Windows guarda o ícone do atalho num cache. Desde a v0.5.6 a release leva só os instaladores da versão, e o instalador `.exe` pede ao Windows para recarregar os ícones. Se o atalho ainda mostrar o ícone antigo (por exemplo, depois de instalar o `.msi`), apague o atalho e crie de novo, ou reinicie o PC.
+
+### No celular ou tablet (Android)
+
+1. Na mesma página **[Releases](../../releases/latest)**, baixe **`Play-Together-Anywhere_0.5.6_arm64-v8a.apk`** (quase todos os aparelhos de 2017 para cá). Aparelhos antigos de 32 bits usam o `armeabi-v7a`.
+2. Abra o arquivo no aparelho. Na primeira vez o Android pede para permitir **Instalar apps desconhecidos** para o app que abriu o arquivo (Arquivos, Chrome, Drive).
+3. Se uma versão de teste (de depuração ou assinada com outra chave) já estiver instalada, desinstale antes: o Android só instala por cima um APK com a mesma assinatura.
+
+O APK de release do `arm64-v8a` tem cerca de 23 MB (medido na v0.5.6). O de depuração (`--debug`) passa de 1 GB, porque leva os símbolos de depuração e as 4 arquiteturas: use-o só no desenvolvimento.
 
 Requisitos: Windows 10 ou 11, 64 bits. Para transmitir a tela com pouco atraso, uma placa de vídeo com codificador H.264 (NVIDIA GTX 600 ou mais nova, Intel HD Graphics 4000 ou mais nova, AMD Radeon HD 7000 ou mais nova). Sem ela, o app usa o codificador por software do Windows, que pesa mais na CPU.
 
-Quem já usa uma versão anterior pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Use a mesma versão em todos os PCs.** A v0.4.4 ainda conversa com a v0.4.1 e a v0.4.3, mas as correções só valem com ela nos dois lados. A v0.4.0 não conversa com as versões mais novas.
+Quem já usa uma versão anterior pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Use a mesma versão em todos os aparelhos.** As versões 0.5.x conversam entre si, mas as correções só valem com a versão nova nos dois lados. A v0.4.0 não conversa com as versões mais novas.
+
+## Novidades da v0.5.6
+
+### Modo controle direto (só o QR Code, sem conta nem sala)
+
+O app do celular ou tablet vira um controle do PC sem criar a identidade (`Nick#ID`), sem convite e sem entrar na sala de ninguém. É o mesmo QR Code que a página do controle no navegador usa.
+
+1. No PC, clique em **📱 Conectar Controle Celular**.
+2. No app, no painel **🎮 Modo controle** (aparece já na tela de boas-vindas e também no painel principal), toque em **📷 Ler QR Code do controle** e aponte para o QR Code do PC. Se a câmera não ler, cole o link que aparece embaixo do QR Code.
+3. A tela de controle abre sozinha: toque, manete física (Bluetooth/USB), XInput ou D-Input, vibração e 🔒 Tela bloqueada, como na sala de um amigo. **Desconectar** libera o slot no PC.
+
+- Funciona só na rede local (o app recusa QR Codes que apontem para a Internet). O token do QR Code vale 10 minutos; depois de conectado, se o Wi-Fi piscar, o app volta sozinho para o mesmo slot.
+- A sala de um amigo continua igual. O scan do convite (**Ler QR Code do convite**) e o do controle são separados: ler o QR Code errado mostra o que fazer.
+
+### Mouse do PC no tablet: menos atraso e sem cair sozinho
+
+- **O Wi-Fi do tablet não "cochila" mais durante a transmissão.** Com o jogo na frente, o Android colocava o Wi-Fi em economia de energia: os toques chegavam em rajadas (atraso alto) e a conexão podia cair. Agora a transmissão da tela segura o Wi-Fi em modo de alto desempenho e baixa latência, como o modo controle já fazia.
+- **O arrastar acompanha o mouse.** Cada trecho do arrastar durava cada vez mais (até 80 ms) por um erro na conta do tempo. Agora dura 16 ms com o mouse andando (48 ms parado). Clicar e arrastar funcionam exatamente como antes.
+- **O botão 🖱️ Mouse na tela não some à toa.** O celular avisa a cada 1 s (era 2 s) que o mouse está liberado; o PC só desliga o mouse depois de 6 avisos perdidos seguidos.
+
+### APK de release leve e ícone no Windows
+
+- `scripts\build-apk.ps1` gera o APK de release otimizado, **um por arquitetura** e **assinado**, em `release\v0.5.6\android\` (veja [Gerar o APK do Android](#gerar-o-apk-do-android-leve-e-assinado)).
+- O atalho da Área de Trabalho usa o ícone novo também em PCs que já tinham uma versão antiga instalada (veja acima).
 
 ## Novidades da v0.5.5 (celular Host)
 
@@ -858,7 +894,31 @@ No PowerShell, use `npm.cmd` no lugar de `npm` se o Windows bloquear scripts ("e
 
 O `npm run tauri build` gera os instaladores em `src-tauri/target/release/bundle/`. A primeira vez pode levar mais de 20 minutos. O script copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag da versão (por exemplo `v0.5.3`) e anexe os arquivos dessa pasta.
 
-**Celular:** `npm run tauri android build -- --apk --debug` gera um APK de teste, que já sai assinado e instala direto, em `src-tauri/gen/android/app/build/outputs/apk/universal/debug/`. O de release sai sem assinatura. O iOS só compila no macOS. Os comandos, os pré-requisitos e onde cada arquivo sai estão em [doc/mobile.md](doc/mobile.md#gerar-os-projetos-nativos-e-compilar).
+O script copia **só os instaladores da versão atual** (desde a v0.5.6; antes ele levava junto os de todas as versões que ainda estavam em `bundle\`) e apaga de `release\v<versão>\` instaladores de outras versões que tenham sobrado.
+
+### Gerar o APK do Android (leve e assinado)
+
+Pré-requisitos (uma vez): Android Studio com SDK, NDK e JDK (sem as variáveis `ANDROID_HOME`/`NDK_HOME`/`JAVA_HOME`, o Tauri e o script usam as pastas padrão do Android Studio) e os alvos do Rust:
+
+```bat
+rustup target add aarch64-linux-android armv7-linux-androideabi
+```
+
+No Prompt de Comando, na raiz do projeto:
+
+```bat
+powershell -ExecutionPolicy Bypass -File scripts\build-apk.ps1
+```
+
+- **Na primeira vez** o script pede uma senha e cria a chave de assinatura em `%USERPROFILE%\.android-keys\play-together-anywhere.jks` (fora do projeto) e o `src-tauri\gen\android\keystore.properties` (fora do Git). **Guarde a chave e a senha**: sem elas, a próxima versão não instala por cima da atual.
+- Ele gera o APK de **release** (otimizado, sem símbolos de depuração), **um por arquitetura**, e copia para `release\v<versão>\android\`:
+  - `Play-Together-Anywhere_<versão>_arm64-v8a.apk`: celulares e tablets atuais (é este que você manda para o tablet);
+  - `Play-Together-Anywhere_<versão>_armeabi-v7a.apk`: aparelhos antigos de 32 bits;
+  - `SHA256SUMS.txt`.
+- Só 64 bits (mais rápido): `scripts\build-apk.ps1 -Targets aarch64`. Com emulador: `-Targets aarch64,armv7,x86_64`.
+- Para publicar, anexe os arquivos de `release\v<versão>\android\` à mesma Release do GitHub dos instaladores do Windows.
+
+A primeira compilação de release leva bastante tempo (mais de 20 minutos), porque o Rust otimiza o app inteiro junto com as dependências (`lto = true`) para cada arquitetura. As seguintes reaproveitam o que já foi compilado. Para testar no dia a dia, `npm run tauri android dev` é bem mais rápido. Detalhes, o APK de depuração e o iOS estão em [doc/mobile.md](doc/mobile.md#gerar-os-projetos-nativos-e-compilar).
 
 Para uma versão nova, troque o número em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. O rodapé do app lê a versão do `package.json` no build, e o script de release, a do `tauri.conf.json`. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
 
@@ -869,7 +929,7 @@ cd src-tauri
 cargo test
 ```
 
-São 205 testes (v0.5.5): 204 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes de cada versão estão descritos em [doc/historico.md](doc/historico.md) e [doc/testes.md](doc/testes.md). Os 84 da v0.3.0 cobrem:
+São 212 testes (v0.5.6): 211 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes de cada versão estão descritos em [doc/historico.md](doc/historico.md) e [doc/testes.md](doc/testes.md). Os 84 da v0.3.0 cobrem:
 
 - o convite de amigo: assinatura do Nick#ID (inclusive forjada e repetida), aprovação, recusa, amigo confiável, convite de uso único e sala cheia;
 - a conexão **LAN Direta** ponta a ponta (descoberta por UDP, WebSocket, cartão e entrada no controle virtual) e a **Internet P2P** ponta a ponta com WebRTC real (dois pares no mesmo PC, sem STUN);

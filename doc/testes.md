@@ -22,9 +22,31 @@ cd src-tauri
 cargo test stream::tests::end_to_end -- --ignored --nocapture
 ```
 
-## Último resultado verificado (v0.5.5, em desenvolvimento)
+## Último resultado verificado (v0.5.6)
 
-**Rodada final (identidade visual, revisão de segurança e documentação):**
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test --lib` (Windows) | 212 testes: **211 passaram**, 1 ignorado (ponta a ponta), 0 falharam. Os 204 da v0.5.5 continuam passando; 7 novos em `pad_link.rs` |
+| `npm run build` (vue-tsc + Vite) | Sem erros |
+| `node --test tests/pad-link.test.mjs tests/pointer-map.test.mjs` | 15 de 15 |
+| Scripts PowerShell (`build-apk.ps1`, `package-release.ps1`) | Sem erros de sintaxe (parser do PowerShell). `package-release.ps1` rodado numa cópia isolada com instaladores falsos de 0.4.4, 0.5.5 e 0.5.6: copiou só os da 0.5.6, removeu a sobra da 0.4.4, manteve outros arquivos e gerou o `SHA256SUMS.txt` |
+
+| Teste novo | O que garante |
+| --- | --- |
+| `pad_link::tests::controller_mode_works_with_only_the_qr_code` | Ponta a ponta com o servidor real do PC: o app entra **só com o QR Code** (sem identidade, convite ou sala), vira P1 com o nome escolhido, os botões chegam ao controle virtual, a manete física nativa tem prioridade sobre a tela e o **Desconectar** do PC encerra o modo controle |
+| `pad_link::tests::an_expired_qr_code_shows_the_pc_message_and_leave_frees_the_slot` | Token vencido mostra a mensagem do PC; nome vazio vira "Controle (app)"; sair libera o slot |
+| `pad_link::tests::the_pc_qr_code_is_parsed` | O formato do QR Code do PC é lido (com espaços em volta, outros parâmetros, rede privada e VPN 100.64/10) |
+| `pad_link::tests::other_qr_codes_and_internet_addresses_are_refused` | Convite `pta1:`, `https`, sem porta, porta 0 ou grande demais, nome em vez de IP, token curto/não hexadecimal/com lixo, texto gigante e **endereços da Internet** são recusados |
+| `pad_link::tests::the_websocket_url_encodes_the_name_and_carries_the_mode` | Nome com espaço, `&` e emoji vai codificado; modo e credencial (token ou retomada) na URL; o pacote neutro leva o bit do modo |
+| `pad_link::tests::host_messages_are_read_and_unknown_ones_ignored` | `welcome` com `padError`/`mode`/`reason` é lido; tipos desconhecidos são ignorados; aviso de XInput cheio liga e desliga o D-Input forçado |
+| `pad_link::tests::invalid_packets_are_rejected_and_nothing_is_sent_without_a_session` | Pacote fora do formato é recusado; sem sessão, nada é enviado e a manete física não toma a prioridade; QR Code errado não muda o estado |
+| `tests/pad-link.test.mjs` (3) | Separação QR Code do controle / convite / outro, mensagens de orientação e conversão do status para a tela de controle |
+
+Build do Android (`tauri android build --apk --split-per-abi --target aarch64`, sem chave): o Rust de release compilou para `aarch64` em 6 min 17 s, sem aviso no código novo, e o Gradle passou da compilação Java. A etapa final (R8 e empacotamento) não terminou: a máquina, com 8 GB de RAM e processos de builds anteriores abertos, parou de aceitar comandos. Por isso o tamanho do APK por arquitetura ainda não foi medido, e a suíte Node completa e o instalador NSIS com o hook novo não foram gerados nesta rodada.
+
+Não coberto automaticamente: Kotlin (trava de Wi-Fi e duração do traço) roda só no aparelho; o atraso real do mouse e as quedas precisam ser conferidos no tablet. O hook do instalador NSIS só é exercitado gerando o instalador (`npm run tauri build`).
+
+**Rodada final da v0.5.5 (identidade visual, revisão de segurança e documentação):**
 
 | Verificação | Resultado |
 | --- | --- |

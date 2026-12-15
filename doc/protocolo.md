@@ -19,6 +19,8 @@ Se vierem várias credenciais, a ordem de uso é `resume`, depois `t`, depois `p
 
 Limites: mensagem de até 1024 bytes; 5 s sem receber nada encerram a conexão; mais de 50 pacotes inválidos encerram a conexão.
 
+(v0.5.6) O **modo controle direto** do app (`pad_link.rs`) usa este mesmo `/ws`, com `cid=app-<16 hex>`, o token do QR Code e, nas reconexões, `resume`. Ele não manda `Origin` (cliente que não é navegador). Nada mudou no servidor nem no formato das mensagens.
+
 ## (v0.5.5) Mensagens de texto novas no canal "input" da transmissão
 
 Canal de dados `input` de cada conexão de quem assiste (WebRTC, sem ordem e sem retransmissão). Versões antigas ignoram texto desse canal.
@@ -26,7 +28,7 @@ Canal de dados `input` de cada conexão de quem assiste (WebRTC, sem ordem e sem
 | Sentido | Mensagem | Significado |
 | --- | --- | --- |
 | quem assiste -> quem transmite | `{"type":"pointer","id":0,"action":"down\|move\|up\|cancel\|scroll","x":0..1,"y":0..1,"pressure":1,"dx":0,"dy":0}` | Mouse como dedo na tela do celular. `x`/`y` normalizados sobre a imagem. Valores fora da faixa são limitados, NaN é descartado. Só vale com a permissão do dono. `up`/`cancel` são repetidos 3 vezes |
-| quem transmite -> quem assiste | `{"type":"caps","touch":true}` | O mouse pode tocar a tela. Reenviado a cada 2 s; sem aviso por ~6 s o player desliga o mouse |
+| quem transmite -> quem assiste | `{"type":"caps","touch":true}` | O mouse pode tocar a tela. Reenviado a cada 1 s (2 s até a v0.5.5); sem aviso por 6,5 s o player desliga o mouse |
 
 Detalhes e segurança: [mobile-host.md](mobile-host.md#2-mouse-do-pc-na-tela-do-celular). O pacote binário de 16 bytes e a sinalização não mudaram. O `HubSnapshot` ganhou `hostSlotReserved` e o `OutgoingView` ganhou `device`, `touchControl` e `profile` (campos opcionais para o frontend).
 

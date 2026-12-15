@@ -102,7 +102,9 @@ pub fn caps_message(touch: bool) -> String {
     format!(r#"{{"type":"caps","touch":{touch}}}"#)
 }
 
-pub const CAPS_INTERVAL: Duration = Duration::from_secs(2);
+/// (v0.5.6) 1 s (era 2 s): o player desliga o mouse depois de 6,5 s sem aviso (`CAPS_TIMEOUT_MS`),
+/// e o canal não retransmite. Com 1 s, só 6 avisos perdidos seguidos derrubam o mouse, em vez de 3.
+pub const CAPS_INTERVAL: Duration = Duration::from_secs(1);
 
 /// (v0.5.3) Lê um pedido de quem assiste. Texto grande demais, JSON inválido ou pedido
 /// desconhecido devolve `None` (é ignorado, como os pacotes de manete fora do formato).

@@ -67,8 +67,8 @@ Pré-requisitos: [guia do Tauri](https://v2.tauri.app/start/prerequisites/#confi
 rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
 npm run tauri android init        # cria src-tauri/gen/android (uma vez)
 npm run tauri android dev         # roda no emulador ou no celular ligado por USB
-npm run tauri android build -- --apk          # APK de release (sem assinatura)
-npm run tauri android build -- --apk --debug  # APK de teste, já assinado com a chave de debug
+npm run tauri android build -- --apk          # APK de release (assinado se houver keystore.properties; veja abaixo)
+npm run tauri android build -- --apk --debug  # APK de teste (~1 GB), já assinado com a chave de debug
 ```
 
 O `--` é necessário: sem ele o npm não repassa o `--apk` para o Tauri. No PowerShell com scripts bloqueados, use `npm.cmd`.
@@ -77,11 +77,27 @@ Onde os arquivos saem (`src-tauri/gen/android/app/build/outputs/`, fora do Git):
 
 | Comando | Arquivo |
 | --- | --- |
-| `android build -- --apk` | `apk/universal/release/app-universal-release-unsigned.apk` |
+| `android build -- --apk` | `apk/universal/release/app-universal-release.apk` (`-unsigned` sem chave) |
+| `android build -- --apk --split-per-abi --target aarch64` | `apk/arm64/release/app-arm64-release.apk` |
 | `android build -- --apk --debug` | `apk/universal/debug/app-universal-debug.apk` |
 | `android build -- --aab` (Google Play) | `bundle/universalRelease/app-universal-release.aab` |
 
-O projeto não tem chave de assinatura configurada (`build.gradle.kts` sem `signingConfig`), então o APK de release sai **sem assinatura** e o Android não o instala. Para testar no celular, use o de debug. Para distribuir, assine o de release com o `apksigner` do Android SDK e a sua chave (`.jks`/`.keystore`, que o `.gitignore` já mantém fora do repositório).
+### APK de release leve e assinado (v0.5.6)
+
+Use o script, na raiz do projeto:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-apk.ps1                 # arm64-v8a + armeabi-v7a
+powershell -ExecutionPolicy Bypass -File scripts\build-apk.ps1 -Targets aarch64 # só 64 bits
+```
+
+Ele roda `tauri android build --apk --split-per-abi --target <alvos>`, assina e copia para `release\v<versão>\android\Play-Together-Anywhere_<versão>_<abi>.apk`, com `SHA256SUMS.txt`.
+
+**Por que o APK antigo tinha ~1 GB:** era o de depuração (`--debug`). Ele leva os símbolos de depuração do Rust (`keepDebugSymbols` no `build.gradle.kts`), não tem otimização e traz as 4 arquiteturas (arm64, arm, x86, x86_64) num arquivo só. O de release é compilado com `lto`, `opt-level` e `strip` do `[profile.release]` (`src-tauri/Cargo.toml`), e o `--split-per-abi` faz um APK por arquitetura: o aparelho baixa só o código do processador dele.
+
+**Assinatura.** O `app/build.gradle.kts` lê `src-tauri/gen/android/keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) e assina o release com essa chave. O arquivo e a chave (`*.jks`) ficam fora do Git (`.gitignore`). Na primeira execução, o script cria a chave em `%USERPROFILE%\.android-keys\play-together-anywhere.jks` com o `keytool` (a senha vai por variável de ambiente, não pela linha de comando) e escreve o `keystore.properties`. Sem esse arquivo, o release continua saindo sem assinatura (`app-*-release-unsigned.apk`), como antes, e o Android não o instala.
+
+Guarde a chave e a senha: uma versão nova só instala por cima da anterior se a assinatura for a mesma. Trocar de chave (ou passar de um APK de depuração para o de release) exige desinstalar o app antes, o que apaga a identidade guardada no aparelho.
 
 **Ícone do app:** os `mipmap-*/ic_launcher*.png` de `src-tauri/gen/android/app/src/main/res/` e os ícones do iOS em `src-tauri/icons/ios/` vêm de `npm run tauri icon src-tauri/icons/source/app-icon.png`. Depois de rodar esse comando, apague `mipmap-anydpi-v26/` e `values/ic_launcher_background.xml` que ele cria no Android: com eles, o Android desenha o ícone adaptativo com fundo branco por cima do PNG.
 

@@ -17,6 +17,7 @@ import StreamPlayer from "../components/StreamPlayer.vue";
 import StreamSetupDialog from "../components/StreamSetupDialog.vue";
 import { useStream } from "../composables/useStream";
 import ControllerView from "./ControllerView.vue";
+import DirectController from "../components/mobile/DirectController.vue";
 import RemotePlayView from "./RemotePlayView.vue";
 import { isMobile } from "../composables/usePlatform";
 import { access, refreshAccess } from "../composables/useScreenCapture";
@@ -159,6 +160,13 @@ onUnmounted(() => document.documentElement.classList.remove("is-streaming"));
     </div>
 
     <p v-if="peers.error.value" class="dashboard__error" role="alert">{{ peers.error.value }}</p>
+
+    <!-- (v0.5.6) Celular: modo controle direto pelo QR Code do PC, sem depender da sala de um amigo. -->
+    <DirectController
+      v-if="isMobile"
+      :name="identity.nick"
+      :blocked="viewer !== 'closed' || controllerOpen"
+    />
 
     <PlayerSlots :snapshot="snapshot" :error="error" @move="move" @disconnect="disconnect" />
 

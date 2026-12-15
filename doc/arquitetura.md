@@ -95,6 +95,8 @@ src/                           Frontend do PC (Vue 3, Composition API, TypeScrip
     padLayout.ts               (v0.5.4) XInput/D-Input: bit do pacote, rótulos e valor salvo
     usePadLayout.ts            (v0.5.4) Layout escolhido no app, salvo no aparelho e avisado à manete nativa
     relay.ts / useRelay.ts     (v0.5.4) Repasse dos celulares deste aparelho para a transmissão assistida
+    usePadLink.ts              (v0.5.6) Modo controle direto: scan do QR Code do PC, conexão e sessão (evento "pad-link-status")
+    padLinkQr.ts               (v0.5.6) Reconhece o QR Code do controle e adapta o status para a ControllerView
   views/
     OnboardingView.vue         Primeira execução: pede o Nick
     DashboardView.vue          Tela principal
@@ -111,12 +113,14 @@ src/                           Frontend do PC (Vue 3, Composition API, TypeScrip
     StreamPanel.vue            Painel da transmissão: Transmitir, quem assiste, convidar, Assistir/Recusar, Voltar
     StreamSetupDialog.vue      Escolher a janela (ou tela inteira) e os amigos
     StreamPlayer.vue           Player em tela cheia: métricas, minimizar, sair, reconectar, envio das manetes
+    mobile/DirectController.vue (v0.5.6) Painel "Modo controle" do celular (boas-vindas e painel principal)
 src-tauri/
   Cargo.toml                   Dependências Rust
   tauri.conf.json              Janela, CSP, ícones, build
   capabilities/default.json    Permissões da janela (core:default e core:window:allow-set-fullscreen)
   capabilities/mobile.json     Permissões extras só do celular (Deep Links, QR Code, pta-controller, vibração)
   icons/                       (v0.5.5) Ícones do app (PC, iOS) gerados de icons/source/app-icon.png com `tauri icon`
+  windows/installer-hooks.nsh  (v0.5.6) Hook do instalador NSIS: recarrega o cache de ícones do Windows
   controller/                  Página do celular (index.html, controller.js, controller.css)
     gamepad-map.js             Normalização de manetes físicas (perfis, calibração, sanitização)
 tests/                         Testes da página do celular (Node + navegador headless)
@@ -135,6 +139,7 @@ tests/                         Testes da página do celular (Node + navegador he
   src/gamepad.rs               Controle virtual Xbox 360 / DualShock 4: ViGEmBus (Windows) ou simulado
   src/controllers.rs           Hub: pareamento, slots, retomada, repasse de entrada
   src/server.rs                Servidor HTTP/WebSocket da rede local
+  src/pad_link.rs              (v0.5.6) Modo controle direto do app: cliente do /ws do PC pelo QR Code, sem identidade
   src/stream/                  Transmissão de tela e som (v0.4)
     mod.rs                     StreamService: pares autorizados, transmissão com vários amigos, sair/voltar, comandos
     media.rs                   MediaPipeline: captura + codificação uma vez, trilhas compartilhadas, SendParams

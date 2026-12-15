@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import ThemeToggle from "../components/ThemeToggle.vue";
+import DirectController from "../components/mobile/DirectController.vue";
+import { isMobile } from "../composables/usePlatform";
 
 // Mantém em sincronia com `validate_nick` em src-tauri/src/identity.rs.
 const NICK_MIN = 3;
@@ -25,6 +27,7 @@ function onSubmit(): void {
 </script>
 
 <template>
+  <div class="onboarding-wrap">
   <section class="panel onboarding" aria-labelledby="onboarding-title">
     <form class="panel__inner" @submit.prevent="onSubmit">
       <div class="onboarding__top">
@@ -59,9 +62,20 @@ function onSubmit(): void {
       </button>
     </form>
   </section>
+
+  <!-- (v0.5.6) Celular: dá para usar só como controle do PC, sem criar a identidade. -->
+  <DirectController v-if="isMobile" class="onboarding" />
+  </div>
 </template>
 
 <style scoped>
+.onboarding-wrap {
+  display: grid;
+  gap: var(--space-5);
+  justify-items: center;
+  width: min(480px, 100%);
+}
+
 .onboarding {
   width: min(480px, 100%);
 }
