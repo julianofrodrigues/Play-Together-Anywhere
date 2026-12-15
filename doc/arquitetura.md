@@ -81,6 +81,7 @@ src/                           Frontend do PC (Vue 3, Composition API, TypeScrip
   types.ts                     Tipos que espelham as structs do Rust
   styles/tokens.css            Design tokens dos temas (também servido ao celular)
   styles/base.css              Painel, botão e estilos comuns
+  assets/brand/                (v0.5.5) Logotipo do painel: logo-dark.png (Escuro) e logo-light.png (Claro)
   composables/
     useTheme.ts                Tema atual, troca e persistência
     useIdentity.ts             Carrega e cria a identidade
@@ -114,7 +115,8 @@ src-tauri/
   Cargo.toml                   Dependências Rust
   tauri.conf.json              Janela, CSP, ícones, build
   capabilities/default.json    Permissões da janela (core:default e core:window:allow-set-fullscreen)
-  icons/                       Ícones provisórios
+  capabilities/mobile.json     Permissões extras só do celular (Deep Links, QR Code, pta-controller, vibração)
+  icons/                       (v0.5.5) Ícones do app (PC, iOS) gerados de icons/source/app-icon.png com `tauri icon`
   controller/                  Página do celular (index.html, controller.js, controller.css)
     gamepad-map.js             Normalização de manetes físicas (perfis, calibração, sanitização)
 tests/                         Testes da página do celular (Node + navegador headless)

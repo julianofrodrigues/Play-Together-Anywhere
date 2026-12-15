@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import type { CaptureSource, StreamLink, StreamSources, StreamWindow } from "../types";
 import ConnectionBadge from "./ConnectionBadge.vue";
+import { canCaptureDevice } from "../composables/useScreenCapture";
 
 const props = defineProps<{
   links: StreamLink[];
@@ -19,7 +20,9 @@ const loading = ref(false);
 const error = ref<string | null>(null);
 const filter = ref("");
 /** "monitor" ou o id da janela. Começa vazio: o usuário escolhe de propósito o que vai mostrar. */
-const chosen = ref<"monitor" | number | null>(null);
+const chosen = ref<"monitor" | "device" | number | null>(null);
+/** (v0.5.5) No celular a única fonte é a própria tela (captura nativa); no PC, monitor ou janela. */
+const isDevice = canCaptureDevice;
 const selected = ref<Set<number>>(new Set());
 
 const windows = computed<StreamWindow[]>(() => {
@@ -29,6 +32,7 @@ const windows = computed<StreamWindow[]>(() => {
 });
 const chosenLabel = computed(() => {
   if (chosen.value === "monitor") return "a tela inteira";
+  if (chosen.value === "device") return "a tela e o som deste celular";
   const w = sources.value?.windows.find((x) => x.id === chosen.value);
   return w ? `"${w.title}"` : "";
 });
@@ -55,7 +59,8 @@ async function refresh(): Promise<void> {
 }
 
 function open(): void {
-  chosen.value = null;
+  // No celular só existe uma fonte, então ela já vem marcada (o consentimento do sistema vem depois).
+  chosen.value = isDevice ? "device" : null;
   filter.value = "";
   // Todos os amigos conectados já vêm marcados.
   selected.value = new Set(props.links.map((l) => l.id));
@@ -72,7 +77,8 @@ function toggle(id: number): void {
 
 function submit(): void {
   if (!canStart.value || chosen.value === null) return;
-  const source: CaptureSource = chosen.value === "monitor" ? { kind: "monitor" } : { kind: "window", id: chosen.value };
+  const source: CaptureSource =
+    chosen.value === "monitor" ? { kind: "monitor" } : chosen.value === "device" ? { kind: "device" } : { kind: "window", id: chosen.value };
   emit("start", source, [...selected.value]);
   dialog.value?.close();
 }
@@ -92,15 +98,33 @@ defineExpose({ open });
         <section class="step" aria-labelledby="step-source">
           <div class="step__head">
             <h3 id="step-source" class="label">1. O que transmitir</h3>
-            <button class="btn btn--ghost btn--small" type="button" :disabled="loading" @click="refresh">
+            <button v-if="!isDevice" class="btn btn--ghost btn--small" type="button" :disabled="loading" @click="refresh">
               {{ loading ? "Atualizando…" : "↻ Atualizar lista" }}
             </button>
           </div>
-          <p class="hint">
+          <!-- (v0.5.5) Celular: a própria tela e o som interno (Android: MediaProjection; iOS: ReplayKit). -->
+          <template v-if="isDevice">
+            <p class="hint">
+              O sistema vai perguntar se você permite gravar ou transmitir a tela. Tudo o que aparece nela, inclusive
+              notificações, vai para os amigos escolhidos. Para jogar, abra o jogo depois de começar.
+            </p>
+            <ul class="sources" role="radiogroup" aria-labelledby="step-source">
+              <li>
+                <label class="source" :class="{ 'source--on': chosen === 'device' }">
+                  <input v-model="chosen" type="radio" name="source" value="device" />
+                  <span class="source__text">
+                    <strong>📱 Tela do celular</strong>
+                    <span class="hint">A tela inteira e o som interno do aparelho, com codificação de vídeo por hardware.</span>
+                  </span>
+                </label>
+              </li>
+            </ul>
+          </template>
+          <p v-if="!isDevice" class="hint">
             Escolha a janela do jogo. Só ela vai para os amigos, mesmo se outra janela ficar por cima dela.
           </p>
           <input
-            v-if="(sources?.windows.length ?? 0) > 6"
+            v-if="!isDevice && (sources?.windows.length ?? 0) > 6"
             v-model="filter"
             class="input"
             type="search"
@@ -108,11 +132,11 @@ defineExpose({ open });
             aria-label="Procurar janela"
           />
           <p v-if="error" class="warn" role="alert">{{ error }}</p>
-          <p v-if="sources && !sources.canCaptureWindows" class="warn">
+          <p v-if="!isDevice && sources && !sources.canCaptureWindows" class="warn">
             Este Windows não permite capturar uma janela só (precisa do Windows 10 versão 1903 ou mais novo). Dá para
             transmitir a tela inteira.
           </p>
-          <ul class="sources" role="radiogroup" aria-labelledby="step-source">
+          <ul v-if="!isDevice" class="sources" role="radiogroup" aria-labelledby="step-source">
             <li v-for="w in windows" :key="w.id">
               <label class="source" :class="{ 'source--on': chosen === w.id }">
                 <input v-model="chosen" type="radio" name="source" :value="w.id" />
@@ -160,7 +184,7 @@ defineExpose({ open });
 
         <footer class="setup__footer">
           <p class="hint">
-            <template v-if="canStart">Vai transmitir {{ chosenLabel }} e o som do PC para {{ selected.size }} {{ selected.size === 1 ? "amigo" : "amigos" }}.</template>
+            <template v-if="canStart">Vai transmitir {{ chosenLabel }}{{ isDevice ? "" : " e o som do PC" }} para {{ selected.size }} {{ selected.size === 1 ? "amigo" : "amigos" }}.</template>
             <template v-else>Escolha o que transmitir e pelo menos um amigo.</template>
           </p>
           <button class="btn" type="submit" :disabled="!canStart">📺 Transmitir</button>

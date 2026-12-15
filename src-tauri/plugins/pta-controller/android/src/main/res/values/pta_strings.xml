@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pta_touch_service_description">Permite que o Play Together Anywhere toque na tela deste celular quando o mouse de um PC ou os controles de outros jogadores jogam por ele. Não lê o conteúdo da tela e não observa o que você faz.</string>
+</resources>

@@ -1,6 +1,6 @@
 ## Default Permission
 
-Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle e tela cheia do Remote Play.
+Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle, tela cheia do Remote Play e (v0.5.5) captura de tela, toques e Acessibilidade.
 
 #### This default permission set includes the following:
 
@@ -12,6 +12,9 @@ Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orie
 - `allow-lockscreen`
 - `allow-unlock`
 - `allow-immersive`
+- `allow-capture`
+- `allow-touch`
+- `allow-access`
 
 ## Permission Table
 
@@ -21,6 +24,58 @@ Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orie
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`pta-controller:allow-access`
+
+</td>
+<td>
+
+Enables the access command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pta-controller:deny-access`
+
+</td>
+<td>
+
+Denies the access command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pta-controller:allow-capture`
+
+</td>
+<td>
+
+Enables the capture command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pta-controller:deny-capture`
+
+</td>
+<td>
+
+Denies the capture command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
@@ -174,6 +229,32 @@ Enables the stop command without any pre-configured scope.
 <td>
 
 Denies the stop command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pta-controller:allow-touch`
+
+</td>
+<td>
+
+Enables the touch command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pta-controller:deny-touch`
+
+</td>
+<td>
+
+Denies the touch command without any pre-configured scope.
 
 </td>
 </tr>

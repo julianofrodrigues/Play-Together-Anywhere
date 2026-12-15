@@ -1,14 +1,15 @@
 # Documentação
 
-Documentação técnica do Play Together Anywhere (versão atual: v0.5.3).
+Documentação técnica do Play Together Anywhere (versão atual: v0.5.5).
 
 | Documento | Conteúdo |
 | --- | --- |
+| [mobile-host.md](mobile-host.md) | (v0.5.5) Celular Host: captura de tela e som (MediaProjection/ReplayKit), mouse do PC como dedo, Hub Multi-Controles, qualidade LAN/Internet, o que foi e não foi testado |
 | [arquitetura.md](arquitetura.md) | Estrutura de pastas, camadas, comandos e eventos Tauri, servidor local, transmissão de tela |
 | [controles.md](controles.md) | Controles de celular: pareamento, slots, retomada, controle virtual e segurança |
 | [protocolo.md](protocolo.md) | WebSocket, pacote binário de 16 bytes, mensagens JSON, o convite de amigo assinado (LAN e Internet P2P) e as mensagens da transmissão de tela |
 | [identidade.md](identidade.md) | Como Nick#ID e as chaves são gerados, guardados, protegidos e usados para assinar |
-| [temas.md](temas.md) | Design tokens, os dois temas e como adicionar um novo |
+| [temas.md](temas.md) | Design tokens, os dois temas, logotipo e ícone do app, e como adicionar um novo tema |
 | [testes.md](testes.md) | Testes existentes, último resultado e o que não é coberto |
 | [remote-play.md](remote-play.md) | (v0.5.3) Remote Play no celular: receptor WebRTC, tela cheia, controle virtual com opacidade, manete física, menu rápido, perfis de bitrate/latência |
 | [controle-adaptativo.md](controle-adaptativo.md) | (v0.5.2) Manete física no celular, controle virtual, prioridade, Foreground Service, Modo OLED |

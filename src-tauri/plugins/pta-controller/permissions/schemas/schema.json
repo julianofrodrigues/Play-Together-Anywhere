@@ -295,6 +295,30 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the access command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-access",
+          "markdownDescription": "Enables the access command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the access command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-access",
+          "markdownDescription": "Denies the access command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the capture command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-capture",
+          "markdownDescription": "Enables the capture command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the capture command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-capture",
+          "markdownDescription": "Denies the capture command without any pre-configured scope."
+        },
+        {
           "description": "Enables the immersive command without any pre-configured scope.",
           "type": "string",
           "const": "allow-immersive",
@@ -367,6 +391,18 @@
           "markdownDescription": "Denies the stop command without any pre-configured scope."
         },
         {
+          "description": "Enables the touch command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-touch",
+          "markdownDescription": "Enables the touch command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the touch command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-touch",
+          "markdownDescription": "Denies the touch command without any pre-configured scope."
+        },
+        {
           "description": "Enables the unlock command without any pre-configured scope.",
           "type": "string",
           "const": "allow-unlock",
@@ -391,10 +427,10 @@
           "markdownDescription": "Denies the watch command without any pre-configured scope."
         },
         {
-          "description": "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle e tela cheia do Remote Play.\n#### This default permission set includes:\n\n- `allow-watch`\n- `allow-start`\n- `allow-stop`\n- `allow-oled`\n- `allow-landscape`\n- `allow-lockscreen`\n- `allow-unlock`\n- `allow-immersive`",
+          "description": "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle, tela cheia do Remote Play e (v0.5.5) captura de tela, toques e Acessibilidade.\n#### This default permission set includes:\n\n- `allow-watch`\n- `allow-start`\n- `allow-stop`\n- `allow-oled`\n- `allow-landscape`\n- `allow-lockscreen`\n- `allow-unlock`\n- `allow-immersive`\n- `allow-capture`\n- `allow-touch`\n- `allow-access`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle e tela cheia do Remote Play.\n#### This default permission set includes:\n\n- `allow-watch`\n- `allow-start`\n- `allow-stop`\n- `allow-oled`\n- `allow-landscape`\n- `allow-lockscreen`\n- `allow-unlock`\n- `allow-immersive`"
+          "markdownDescription": "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle, tela cheia do Remote Play e (v0.5.5) captura de tela, toques e Acessibilidade.\n#### This default permission set includes:\n\n- `allow-watch`\n- `allow-start`\n- `allow-stop`\n- `allow-oled`\n- `allow-landscape`\n- `allow-lockscreen`\n- `allow-unlock`\n- `allow-immersive`\n- `allow-capture`\n- `allow-touch`\n- `allow-access`"
         }
       ]
     }

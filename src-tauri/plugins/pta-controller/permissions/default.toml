@@ -1,5 +1,17 @@
-"$schema" = "schemas/schema.json"
+﻿"$schema" = "schemas/schema.json"
 
 [default]
-description = "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle e tela cheia do Remote Play."
-permissions = ["allow-watch", "allow-start", "allow-stop", "allow-oled", "allow-landscape", "allow-lockscreen", "allow-unlock", "allow-immersive"]
+description = "Manete física, sessão de controle com tela bloqueada, Modo Economia OLED, orientação do controle, tela cheia do Remote Play e (v0.5.5) captura de tela, toques e Acessibilidade."
+permissions = [
+  "allow-watch",
+  "allow-start",
+  "allow-stop",
+  "allow-oled",
+  "allow-landscape",
+  "allow-lockscreen",
+  "allow-unlock",
+  "allow-immersive",
+  "allow-capture",
+  "allow-touch",
+  "allow-access",
+]

@@ -19,9 +19,18 @@ import { useStream } from "../composables/useStream";
 import ControllerView from "./ControllerView.vue";
 import RemotePlayView from "./RemotePlayView.vue";
 import { isMobile } from "../composables/usePlatform";
+import { access, refreshAccess } from "../composables/useScreenCapture";
+import { useHubMobile } from "../composables/useHubMobile";
 import { useControllerSession } from "../composables/useControllerSession";
+import { useTheme } from "../composables/useTheme";
+import logoDark from "../assets/brand/logo-dark.png";
+import logoLight from "../assets/brand/logo-light.png";
 
 const props = defineProps<{ identity: PublicIdentity }>();
+
+// Logotipo do topo: vermelho no tema escuro, verde no claro.
+const { theme } = useTheme();
+const brandLogo = computed(() => (theme.value === "light-xbox360" ? logoLight : logoDark));
 
 const fingerprint = computed(() => props.identity.publicKey.slice(0, 16));
 const { snapshot, error, disconnect, move } = useControllers();
@@ -43,6 +52,27 @@ watch(incoming, (inc) => {
 });
 
 const setup = ref<InstanceType<typeof StreamSetupDialog> | null>(null);
+
+/**
+ * (v0.5.5) Hub do celular sem painel próprio: enquanto este celular transmite a própria tela, o P1
+ * fica com ele e, se o serviço de Acessibilidade estiver ligado, os botões dos outros jogadores
+ * tocam a tela. Ao fim da transmissão tudo volta ao normal.
+ */
+if (isMobile) {
+  const hub = useHubMobile();
+  const hosting = computed(() => stream.snapshot.value?.outgoing?.device === true);
+  watch(
+    [hosting, () => access.value.enabled],
+    ([on, enabled]) => {
+      void hub.set(on, on && enabled);
+    },
+    { immediate: true },
+  );
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void refreshAccess();
+  });
+  void refreshAccess();
+}
 
 /**
  * (v0.5.4) Celular: ao entrar na sala de um amigo, o app fica no lobby. O usuário escolhe no
@@ -90,17 +120,24 @@ onUnmounted(() => document.documentElement.classList.remove("is-streaming"));
 </script>
 
 <template>
-  <div class="dashboard">
-    <header class="dashboard__header">
-      <span class="brand">Play Together Anywhere</span>
+  <div class="dashboard" :class="{ 'dashboard--desktop': !isMobile }">
+    <!-- Marca e tema acima de tudo, um pouco afastados do topo (sem cabeçalho). -->
+    <div class="dashboard__brand">
+      <span class="brand">
+        <img class="brand__logo" :src="brandLogo" alt="" width="44" height="44" />
+        <span class="brand__name">Play Together Anywhere</span>
+      </span>
       <ThemeToggle />
-    </header>
+    </div>
 
     <div class="dashboard__top">
       <section class="panel" aria-labelledby="identity-title">
         <div class="panel__inner identity">
           <h2 id="identity-title" class="label">Sua identidade</h2>
-          <p class="identity__name">{{ identity.displayName }}</p>
+          <!-- Nick e #ID separados: se o nick for comprido, o #ID desce para a linha de baixo. -->
+          <p class="identity__name" :title="identity.displayName">
+            <span class="identity__nick">{{ identity.nick }}</span><span class="identity__tag">#{{ identity.tag }}</span>
+          </p>
           <p class="identity__key">
             <span class="label">Impressão digital</span>
             <code>{{ fingerprint }}</code>
@@ -157,6 +194,9 @@ onUnmounted(() => document.documentElement.classList.remove("is-streaming"));
       @rejoin="stream.rejoin"
       @dismiss="stream.dismiss"
       @clear-notice="stream.clearNotice"
+      @touch="stream.setTouchControl"
+      @profile="stream.setProfile"
+      @open-access="refreshAccess(true)"
     />
 
     <StreamSetupDialog
@@ -211,16 +251,19 @@ onUnmounted(() => document.documentElement.classList.remove("is-streaming"));
   width: min(960px, 100%);
 }
 
-.dashboard__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
 .dashboard__top {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: var(--space-5);
+}
+
+/* Marca e tema: primeira linha, com um respiro extra em relação ao topo da janela. */
+.dashboard__brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
 }
 
 .dashboard__actions {
@@ -228,6 +271,24 @@ onUnmounted(() => document.documentElement.classList.remove("is-streaming"));
   flex-wrap: wrap;
   gap: var(--space-3);
   justify-content: center;
+}
+
+/*
+ * PC: nick em uma linha só. A fonte diminui com a largura do cartão (cabem os 20 caracteres, o
+ * máximo do nick) e o #ID desce para a linha de baixo quando os dois juntos não cabem.
+ */
+.dashboard--desktop .identity {
+  container-type: inline-size;
+}
+
+.dashboard--desktop .identity__name {
+  font-size: min(var(--text-xl), 8cqi);
+}
+
+.dashboard--desktop .identity__nick {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Sempre visível enquanto o player está minimizado. */
@@ -246,16 +307,40 @@ onUnmounted(() => document.documentElement.classList.remove("is-streaming"));
 }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
   font-weight: 700;
   letter-spacing: 0.04em;
   color: var(--accent-bright);
 }
 
+/* O PNG tem fundo escuro, então vira um selo arredondado, sem sombra. */
+.brand__logo {
+  display: block;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
 .identity__name {
   margin: var(--space-3) 0;
+  display: flex;
+  flex-wrap: wrap;
   font-size: var(--text-xl);
   font-weight: 700;
-  word-break: break-all;
+}
+
+/* O nick só quebra no meio se sozinho não couber numa linha; o #ID nunca se parte. */
+.identity__nick {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.identity__tag {
+  white-space: nowrap;
 }
 
 .identity__key {

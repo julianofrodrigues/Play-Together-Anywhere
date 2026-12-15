@@ -24,6 +24,19 @@ cargo test stream::tests::end_to_end -- --ignored --nocapture
 
 ## Último resultado verificado (v0.5.5, em desenvolvimento)
 
+**Rodada final (identidade visual, revisão de segurança e documentação):**
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test --lib` (Windows) | 205 testes: **204 passaram**, 1 ignorado (ponta a ponta), 0 falharam |
+| `node --test tests/` | 145 testes: **142 passaram**, 3 falharam, todos testes de navegador da calibração da manete em `controller-ui.test.mjs` (passos com toques de 80 ms). A página do controle e esse arquivo de testes não mudaram desde o último commit. Numa rodada anterior do mesmo dia, 2 deles falharam na suíte e passaram rodando sozinhos. Na última, havia outras execuções de teste disputando a CPU e o do giroscópio falhou também sozinho |
+| `npm run build` (vue-tsc + Vite) | Sem erros |
+| `npm audit` | 0 vulnerabilidades |
+| Segurança do repositório | Nenhum arquivo sensível versionado (chaves, `.env`, keystores, `local.properties`, APK/IPA). Nenhuma chave privada, token ou senha literal no código. 17 caminhos sensíveis de exemplo conferidos com `git check-ignore`, todos ignorados. CSP e permissões (`default.json`, `mobile.json`) sem mudança |
+| `cargo audit` | Não rodado: o `cargo-audit` não está instalado nesta máquina |
+
+**Rodada anterior da v0.5.5:**
+
 | Verificação | Resultado |
 | --- | --- |
 | `cargo test --lib` (Windows) | 160 testes: **159 passaram**, 1 ignorado (ponta a ponta). Antes da v0.5.5: 150 passavam. Os novos estão abaixo. Sem avisos de compilação |

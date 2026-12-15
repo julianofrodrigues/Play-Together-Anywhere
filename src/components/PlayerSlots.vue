@@ -103,6 +103,8 @@ function onSelect(id: string, e: Event): void {
             </div>
           </div>
 
+          <!-- (v0.5.5) Modo Hub do celular: o P1 é do próprio Host. -->
+          <p v-else-if="s.slot === 1 && snapshot?.hostSlotReserved" class="slot__free">📱 Este celular (Host)</p>
           <p v-else class="slot__free">Livre</p>
         </li>
       </ol>

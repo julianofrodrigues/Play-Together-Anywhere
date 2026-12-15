@@ -190,6 +190,8 @@ fn viewer_bitrate_caps_lower_the_shared_rate_and_go_away_when_they_leave() {
             warning: None,
             next_gen: 3,
             away: BTreeSet::new(),
+            device: false,
+            profile: RouteProfile::Auto,
         });
     }
     svc.set_viewer_cap(9, 1, 1, Some(4_000_000));
@@ -233,6 +235,8 @@ fn automatic_caps_and_requested_widths_are_shared_and_go_away_when_viewers_leave
             warning: None,
             next_gen: 3,
             away: BTreeSet::new(),
+            device: false,
+            profile: RouteProfile::Auto,
         });
     }
     // O Wi-Fi do tablet perde pacotes: a taxa de todos cai para o limite automático dele.
@@ -435,4 +439,140 @@ async fn end_to_end_two_viewers_watch_the_same_stream() {
     media.stop();
     let _ = rb.pc.close().await;
     assert!(hub.snapshot().slots.iter().all(|s| s.device.is_none()));
+}
+
+// ---------------------------------------------------------------------------
+// (v0.5.5) Mouse do PC tocando a tela do celular e perfil LAN/Internet
+// ---------------------------------------------------------------------------
+
+/// Monta uma transmissão com um amigo `Watching` (link 1, geração 1) e um executor que guarda
+/// os toques recebidos. `device` escolhe se a fonte é a tela do celular.
+fn touch_setup(device: bool) -> (Arc<StreamService>, Arc<std::sync::Mutex<Vec<touch::TouchCmd>>>, Arc<MediaPipeline>) {
+    let svc = service();
+    let media = MediaPipeline::new(SendParams::for_route(LinkKind::Lan));
+    {
+        let mut st = svc.lock();
+        let mut v = Viewer::invited(1);
+        v.phase = ViewerPhase::Watching;
+        st.broadcast = Some(Broadcast {
+            sid: 9,
+            source: "Tela do celular".into(),
+            base_bitrate: media.video_bitrate(),
+            media: media.clone(),
+            viewers: BTreeMap::from([(1, v)]),
+            phase: SendPhase::Live,
+            encoder: None,
+            warning: None,
+            next_gen: 2,
+            away: BTreeSet::new(),
+            device,
+            profile: RouteProfile::Auto,
+        });
+    }
+    let got: Arc<std::sync::Mutex<Vec<touch::TouchCmd>>> = Default::default();
+    let log = got.clone();
+    svc.set_touch_sink(Arc::new(move |c| log.lock().unwrap().extend_from_slice(c)));
+    (svc, got, media)
+}
+
+fn pointer(action: touch::PointerAction, x: f32, y: f32) -> touch::PointerEvent {
+    touch::PointerEvent { id: 0, action, x, y, pressure: 1.0, dx: 0.0, dy: 0.0 }
+}
+
+#[test]
+fn the_mouse_only_touches_the_screen_when_the_owner_allows_it() {
+    use touch::{PointerAction as A, TouchAction};
+    let (svc, got, _m) = touch_setup(true);
+    // Desligado por padrão: o evento é ignorado.
+    svc.on_pointer(9, 1, 1, pointer(A::Down, 0.5, 0.5));
+    assert!(got.lock().unwrap().is_empty());
+    assert!(!svc.snapshot().outgoing.unwrap().touch_control);
+
+    svc.set_touch_control(true).unwrap();
+    assert!(svc.snapshot().outgoing.unwrap().touch_control);
+    svc.on_pointer(9, 1, 1, pointer(A::Down, 0.25, 0.75));
+    assert_eq!(got.lock().unwrap().len(), 1);
+    assert_eq!(got.lock().unwrap()[0].action, TouchAction::Down);
+
+    // Outra transmissão, geração antiga de conexão e amigo desconhecido: nada passa.
+    let before = got.lock().unwrap().len();
+    svc.on_pointer(8, 1, 1, pointer(A::Move, 0.3, 0.3));
+    svc.on_pointer(9, 1, 7, pointer(A::Move, 0.3, 0.3));
+    svc.on_pointer(9, 2, 1, pointer(A::Down, 0.3, 0.3));
+    assert_eq!(got.lock().unwrap().len(), before);
+
+    // Revogar a permissão solta o dedo que estava na tela e bloqueia o resto.
+    svc.set_touch_control(false).unwrap();
+    assert_eq!(got.lock().unwrap().last().map(|c| c.action), Some(TouchAction::Cancel));
+    let after = got.lock().unwrap().len();
+    svc.on_pointer(9, 1, 1, pointer(A::Down, 0.5, 0.5));
+    assert_eq!(got.lock().unwrap().len(), after);
+}
+
+#[test]
+fn the_mouse_never_touches_a_pc_window_broadcast_and_leaving_releases_the_finger() {
+    use touch::{PointerAction as A, TouchAction};
+    // Fonte que não é a tela do celular: não há o que tocar, e a permissão nem pode ser ligada.
+    let (svc, got, _m) = touch_setup(false);
+    assert!(svc.set_touch_control(true).is_err());
+    svc.on_pointer(9, 1, 1, pointer(A::Down, 0.5, 0.5));
+    assert!(got.lock().unwrap().is_empty());
+
+    // Tela do celular: o amigo que sai (ou perde a conexão) com o dedo na tela o solta.
+    let (svc, got, _m) = touch_setup(true);
+    svc.set_touch_control(true).unwrap();
+    svc.on_pointer(9, 1, 1, pointer(A::Down, 0.5, 0.5));
+    svc.on_viewer_event(9, 1, 1, ViewerEvent::Closed);
+    assert_eq!(got.lock().unwrap().last().map(|c| c.action), Some(TouchAction::Cancel));
+    // Quem saiu não toca mais.
+    let n = got.lock().unwrap().len();
+    svc.on_pointer(9, 1, 1, pointer(A::Down, 0.5, 0.5));
+    assert_eq!(got.lock().unwrap().len(), n);
+}
+
+#[test]
+fn ending_the_broadcast_releases_the_fingers_and_resets_the_permission() {
+    use touch::{PointerAction as A, TouchAction};
+    let (svc, got, _m) = touch_setup(true);
+    svc.set_touch_control(true).unwrap();
+    svc.on_pointer(9, 1, 1, pointer(A::Down, 0.5, 0.5));
+    svc.end_broadcast(9, None);
+    assert_eq!(got.lock().unwrap().last().map(|c| c.action), Some(TouchAction::Cancel));
+    assert!(!svc.lock().touch_control, "a próxima transmissão começa sem o mouse liberado");
+}
+
+#[test]
+fn pointer_events_arrive_through_the_viewer_event_path() {
+    use touch::PointerAction as A;
+    let (svc, got, _m) = touch_setup(true);
+    svc.set_touch_control(true).unwrap();
+    svc.on_viewer_event(9, 1, 1, ViewerEvent::Pointer(pointer(A::Down, 0.1, 0.9)));
+    assert_eq!(got.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn the_profile_switches_the_video_rate_between_lan_and_internet() {
+    let (svc, _got, media) = touch_setup(true);
+    let lan = SendParams::for_route(LinkKind::Lan).video_bitrate;
+    let net = SendParams::for_route(LinkKind::Internet).video_bitrate;
+    assert_eq!(media.video_bitrate(), lan);
+    svc.set_profile(RouteProfile::Internet).unwrap();
+    assert_eq!(media.video_bitrate(), net);
+    assert_eq!(svc.snapshot().outgoing.unwrap().profile, RouteProfile::Internet);
+    svc.set_profile(RouteProfile::Lan).unwrap();
+    assert_eq!(media.video_bitrate(), lan);
+    svc.set_profile(RouteProfile::Auto).unwrap();
+    assert_eq!(media.video_bitrate(), lan, "automático volta à taxa da rota");
+    // Um limite de quem assiste continua valendo por cima do perfil.
+    svc.set_viewer_cap(9, 1, 1, Some(3_000_000));
+    svc.set_profile(RouteProfile::Lan).unwrap();
+    assert_eq!(media.video_bitrate(), 3_000_000);
+    // Sem transmissão não há o que escolher.
+    assert!(service().set_profile(RouteProfile::Lan).is_err());
+}
+
+#[test]
+fn a_device_broadcast_is_allowed_to_start_only_on_phones_and_tests() {
+    assert!(StreamService::snapshot_locked(&SState::default()).can_send);
+    assert_eq!(source_label(CaptureSource::Device).unwrap(), "Tela do celular");
 }

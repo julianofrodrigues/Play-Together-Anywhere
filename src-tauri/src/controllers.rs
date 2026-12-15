@@ -263,7 +263,14 @@ struct HubState {
     next_conn: u64,
     /// (v0.5.4) Repasse para a transmissão ligado (veja `Hub::set_relay`).
     relaying: bool,
+    /// (v0.5.5) Modo Hub no celular: o P1 é do próprio celular Host, e quem entra começa no P2.
+    host_slot_reserved: bool,
 }
+
+/// (v0.5.5) Recebe o estado de cada controle (slot 1 a 4) a cada pacote aceito, e um estado
+/// neutro quando o aparelho sai ou muda de lugar. O Hub do celular usa isso para transformar
+/// os botões dos outros jogadores em toques na tela do Host (`pad_touch.rs`).
+pub type InputTap = Arc<dyn Fn(u8, PadState) + Send + Sync>;
 
 /// (v0.5.4) Recebe os pacotes repassados: slot (1 a 4) e o pacote de 16 bytes já validado.
 pub type RelaySink = Arc<dyn Fn(u8, [u8; PACKET_LEN]) + Send + Sync>;
@@ -324,6 +331,8 @@ pub struct HubSnapshot {
     pub slots: Vec<SlotView>,
     pub pairing: Option<PairingView>,
     pub backend: BackendKind,
+    /// (v0.5.5) O P1 está reservado ao celular Host (modo Hub).
+    pub host_slot_reserved: bool,
 }
 
 type Listener = Box<dyn Fn(HubSnapshot) + Send + Sync>;
@@ -333,6 +342,8 @@ pub struct Hub {
     backend: Arc<dyn PadBackend>,
     listener: Mutex<Option<Listener>>,
     relay: Mutex<Option<RelaySink>>,
+    /// (v0.5.5) Veja `InputTap`.
+    tap: Mutex<Option<InputTap>>,
 }
 
 fn now_ms() -> u64 {
@@ -388,11 +399,35 @@ impl Hub {
                 resume: HashMap::new(),
                 next_conn: 1,
                 relaying: false,
+                host_slot_reserved: false,
             }),
             backend,
             listener: Mutex::new(None),
             relay: Mutex::new(None),
+            tap: Mutex::new(None),
         }
+    }
+
+    /// (v0.5.5) Define quem observa o estado de cada controle (`InputTap`). `None` desliga.
+    pub fn set_input_tap(&self, tap: Option<InputTap>) {
+        *self.tap.lock().unwrap_or_else(|p| p.into_inner()) = tap;
+    }
+
+    fn tap(&self) -> Option<InputTap> {
+        self.tap.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Avisa o `InputTap` que o controle do `slot` (0 a 3) voltou ao neutro.
+    fn tap_released(&self, slot: usize) {
+        if let Some(tap) = self.tap() {
+            tap(slot as u8 + 1, PadState::default());
+        }
+    }
+
+    /// (v0.5.5) Modo Hub do celular: reserva o P1 ao próprio Host. Vale só para quem entra
+    /// depois; quem já está num slot continua onde está (o Host move, se quiser).
+    pub fn set_host_slot_reserved(&self, on: bool) {
+        self.mutate(|st| st.host_slot_reserved = on);
     }
 
     fn relay_sink(&self) -> Option<RelaySink> {
@@ -521,7 +556,7 @@ impl Hub {
             .as_ref()
             .filter(|p| p.active())
             .map(|p| PairingView { pin: p.pin.clone(), expires_at: p.expires_at_ms });
-        HubSnapshot { slots, pairing, backend: self.backend.kind() }
+        HubSnapshot { slots, pairing, backend: self.backend.kind(), host_slot_reserved: st.host_slot_reserved }
     }
 
     pub fn snapshot(&self) -> HubSnapshot {
@@ -646,10 +681,12 @@ impl Hub {
     }
 
     fn pick_slot(st: &HubState, method: PairMethod, preferred: Option<usize>) -> Option<usize> {
-        if let Some(p) = preferred.filter(|&p| p < MAX_SLOTS && st.slots[p].conn.is_none()) {
+        // (v0.5.5) Modo Hub: o P1 é do celular Host, ninguém que entra ocupa esse lugar.
+        let first = usize::from(st.host_slot_reserved);
+        if let Some(p) = preferred.filter(|&p| (first..MAX_SLOTS).contains(&p) && st.slots[p].conn.is_none()) {
             return Some(p);
         }
-        let mut free = (0..MAX_SLOTS).filter(|&i| st.slots[i].conn.is_none());
+        let mut free = (first..MAX_SLOTS).filter(|&i| st.slots[i].conn.is_none());
         match method {
             PairMethod::Qr | PairMethod::Friend => free.next(),
             PairMethod::Code => free.last(),
@@ -780,12 +817,15 @@ impl Hub {
     pub fn leave(&self, conn: u64) {
         let present = self.lock().devices.contains_key(&conn);
         if present {
-            let relayed = self.mutate(|st| {
-                let dev = st.devices.remove(&conn)?;
+            let (relayed, slot) = self.mutate(|st| {
+                let Some(dev) = st.devices.remove(&conn) else { return (None, None) };
                 Self::release_slot(&mut st.slots[dev.slot]);
-                (st.relaying && relayable(dev.method)).then_some((dev.slot, dev.mode))
+                ((st.relaying && relayable(dev.method)).then_some((dev.slot, dev.mode)), Some(dev.slot))
             });
             self.relay_released(relayed);
+            if let Some(slot) = slot {
+                self.tap_released(slot);
+            }
         }
     }
 
@@ -829,6 +869,7 @@ impl Hub {
         let source = if packet.is_physical() { InputSource::Gamepad } else { InputSource::Touch };
         let wanted = if packet.is_dinput() { PadKind::Dinput } else { PadKind::Xinput };
         let mut relay_slot = None;
+        let tap_slot: Option<usize>;
         let changed = {
             let mut st = self.lock();
             let relaying = st.relaying;
@@ -849,6 +890,7 @@ impl Hub {
             let mut changed = dev.source != source;
             dev.source = source;
             let slot = dev.slot;
+            tap_slot = Some(slot);
             let relayed = relaying && relayable(dev.method);
 
             // Troca de modo, com limite de frequência. Dentro do intervalo,
@@ -906,6 +948,9 @@ impl Hub {
             // O pacote vai já validado (flags e botões desconhecidos zerados).
             sink(slot as u8 + 1, packet.encode());
         }
+        if let (Some(slot), Some(tap)) = (tap_slot, self.tap()) {
+            tap(slot as u8 + 1, packet.state);
+        }
         if changed {
             self.notify(self.snapshot());
         }
@@ -929,6 +974,10 @@ impl Hub {
             (true, slot.zip(relayed_mode))
         });
         self.relay_released(relayed);
+        if found {
+            // Qualquer slot pode ter sido o do aparelho; soltar os 4 é barato e nunca prende toque.
+            (0..MAX_SLOTS).for_each(|s| self.tap_released(s));
+        }
         found
     }
 
@@ -984,6 +1033,8 @@ impl Hub {
         for released in moved {
             self.relay_released(Some(released));
         }
+        // (v0.5.5) Os dois slots trocaram de dono: nada do dono antigo continua apertado.
+        (0..MAX_SLOTS).for_each(|s| self.tap_released(s));
         Ok(())
     }
 }

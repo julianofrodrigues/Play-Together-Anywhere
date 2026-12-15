@@ -25,6 +25,10 @@ pub enum CaptureSource {
     Monitor,
     /// Só uma janela (id vindo de `stream_windows`).
     Window { id: u64 },
+    /// (v0.5.5) A tela e o som internos do **celular** que transmite. A captura e a codificação
+    /// são nativas (Android `MediaProjection` + `MediaCodec`, iOS `ReplayKit`), e a mídia já
+    /// codificada entra por `ingest.rs`.
+    Device,
 }
 
 /// Qualidade da transmissão (depende de ser rede local ou Internet).
@@ -210,7 +214,6 @@ impl MediaPipeline {
         self.max_width.store(px.min(self.params.max_width), Ordering::Relaxed);
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn max_width(&self) -> u32 {
         self.max_width.load(Ordering::Relaxed)
     }
@@ -233,9 +236,29 @@ impl MediaPipeline {
         self.stop.store(true, Ordering::Relaxed);
     }
 
+    /// (v0.5.5) A transmissão foi encerrada (por `stop`, ou o codificador falhou).
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// (v0.5.5) Lê e zera o pedido de quadro-chave. Usado pelo codificador nativo do celular
+    /// (`ingest::control`); no Windows o codificador lê a mesma marca por conta própria.
+    pub fn take_keyframe_request(&self) -> bool {
+        self.force_key.swap(false, Ordering::Relaxed)
+    }
+
+    /// (v0.5.5) Taxa de áudio da rota (Opus), para o codificador de áudio do celular.
+    pub fn audio_bitrate(&self) -> i32 {
+        self.params.audio_bitrate
+    }
+
     /// Abre a fonte e começa a capturar. Bloqueia até a fonte abrir (ou
     /// falhar), para o erro aparecer na hora, antes de convidar os amigos.
-    pub fn start(&self, source: CaptureSource, rt: tokio::runtime::Handle, up: MediaUpdateFn) -> Result<(), String> {
+    pub fn start(self: &Arc<Self>, source: CaptureSource, rt: tokio::runtime::Handle, up: MediaUpdateFn) -> Result<(), String> {
+        // (v0.5.5) Celular: a mídia já vem codificada do código nativo (`ingest.rs`).
+        if source == CaptureSource::Device {
+            return super::ingest::begin(self.clone(), rt, up);
+        }
         start_impl(self, source, rt, up)
     }
 }
@@ -319,10 +342,12 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                 let opened: Result<Box<dyn FrameSource>, String> = match source {
                     CaptureSource::Monitor => MonitorCapturer::new().map(|c| Box::new(c) as Box<dyn FrameSource>),
                     CaptureSource::Window { id } => WindowCapturer::new(id).map(|c| Box::new(c) as Box<dyn FrameSource>),
+                    // (v0.5.5) `start` já desviou a fonte `Device` para `ingest`; nunca chega aqui.
+                    CaptureSource::Device => Err("A tela do celular não é capturada no Windows.".to_string()),
                 };
                 let window_id = match source {
                     CaptureSource::Window { id } => Some(id),
-                    CaptureSource::Monitor => None,
+                    CaptureSource::Monitor | CaptureSource::Device => None,
                 };
                 let mut cap = match opened {
                     Ok(c) => {
@@ -620,5 +645,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<CaptureSource>(r#"{"kind":"monitor"}"#).unwrap(), CaptureSource::Monitor);
         assert_eq!(serde_json::from_str::<CaptureSource>(r#"{"kind":"window","id":1234}"#).unwrap(), CaptureSource::Window { id: 1234 });
         assert!(serde_json::from_str::<CaptureSource>(r#"{"kind":"process","id":1}"#).is_err());
+        // (v0.5.5) A tela do celular.
+        assert_eq!(serde_json::from_str::<CaptureSource>(r#"{"kind":"device"}"#).unwrap(), CaptureSource::Device);
     }
 }

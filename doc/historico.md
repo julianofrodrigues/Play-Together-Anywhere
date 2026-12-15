@@ -1,8 +1,31 @@
 # Histórico
 
-## v0.5.5 (em desenvolvimento): o 4º jogador de fora não conseguia jogar, abertura direta em D-Input e tema Claro do controle no app
+## v0.5.5: celular Host (Etapa 5.4), 4º jogador de fora, abertura direta em D-Input e tema Claro do controle no app
 
-Os números de versão em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json` continuam `0.5.4` até a publicação. A primeira correção (DS4 quando o XInput está cheio) vale só no PC que transmite. A abertura direta em D-Input precisa da versão nova no PC que transmite **e** no app do aparelho; a página web vem do PC que transmite. Versões antigas ignoram os campos novos (`mode` no `welcome`, `reason`) e continuam funcionando como antes.
+Versão `0.5.5` em `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json` e no plugin `pta-controller`. O build e o `git push` são feitos pelo mantenedor.
+
+### Identidade visual: ícone, logotipo e marca sem cabeçalho
+
+- **Ícone do app** (PC, Android e iOS): gerado com `tauri icon` a partir de `src-tauri/icons/source/app-icon.png`, que é o recorte do logotipo vermelho com o nome. Os ícones provisórios saíram. `tauri.conf.json` passou a listar também `128x128@2x.png` e `icon.icns`. No Android, o ícone adaptativo (`mipmap-anydpi-v26`) que o comando cria foi removido, porque desenhava fundo branco por cima do PNG.
+- **Logotipo no painel:** vermelho no tema Escuro e verde no Claro (`src/assets/brand/`), ao lado do nome do app, num selo de 44 px sem sombra. A troca é feita pelo `useTheme()`. A primeira versão escondia uma das imagens com `:global()` num `<style scoped>`, o Vue descartava a regra e as duas ficavam invisíveis. É a mesma armadilha descrita em [temas.md](temas.md#armadilha-global-em-style-scoped-v055).
+- **Sem cabeçalho:** a marca e o botão de tema continuam na primeira linha do painel, no PC e no celular, mas sem `<header>` e com 24 px de distância extra do topo. Uma tentativa de compactar o painel do PC e levar a marca para o meio da tela foi desfeita a pedido do mantenedor.
+- **Nick comprido no PC:** o nick fica numa linha só, com a fonte diminuindo conforme a largura do cartão (cabem os 20 caracteres). O `#ID` desce para a linha de baixo quando os dois não cabem juntos.
+- **README:** o logotipo aparece no topo, a partir de `doc/img/logo.png`.
+- **`.gitignore`:** entraram `IMGS Play Remote Together/` (as imagens originais) e `node.*.txt` (logs soltos de testes).
+
+### Etapa 5.4: o celular como Host (detalhes em [mobile-host.md](mobile-host.md))
+
+- **Transmitir a tela e o som internos do celular.** Android: `MediaProjection` + `AudioPlaybackCapture` num Foreground Service, `MediaCodec` H.264 por hardware, mídia entregue ao Rust por JNI. iOS: extensão `ReplayKit` com `VideoToolbox`, mídia entregue por soquete local com token. Rust: novo `stream/ingest.rs` e `CaptureSource::Device`; as mesmas trilhas WebRTC, taxa automática e quadro-chave do Desktop.
+- **Mouse do PC como dedo** (`stream/touch.rs`, `pointerMap.ts`, `StreamPlayer.vue`, `TouchInjectorService.kt`): clique, arrastar e roda tocam a tela do celular, com mapeamento exato sobre a imagem (faixas pretas descontadas). Desligado por padrão, um amigo por vez, dedos soltos ao sair/cair/revogar.
+- **Hub Multi-Controles** (`pad_touch.rs`, `controllers.rs`, `HubPanel.vue`): P1 reservado ao Host, botões e analógicos dos outros jogadores viram toques na tela do Host, layout próprio em `pad-touch.json`.
+- **Qualidade LAN x Internet** escolhida pelo dono (`stream_profile`), no celular e no PC.
+- **Visual do celular de volta ao antigo.** A tela inicial compacta com abas (Início, Jogadores, Sala, Transmissão) e os tamanhos reduzidos foram removidos: `src/styles/mobile.css` voltou ao estado do commit anterior e `DashboardView.vue` perdeu abas e páginas. Ficaram só as funções novas (Hub, painel da transmissão, Acessibilidade).
+- **Diagnóstico do mouse do PC no Android.** O painel da transmissão passou a mostrar, além dos toques recebidos do PC, o resultado real de cada gesto no Android (enviados, concluídos, cancelados e recusados, e o último problema). Isso separa "o Android não executou" de "o toque nem chegou". `TouchInjectorService.Stats`, comando `access` e `StreamPanel.vue`.
+- **Correção no executor de toques:** quando o Android recusava um gesto, o dedo que estava terminando ficava preso e os próximos toques com o mesmo id eram ignorados. Agora ele é liberado na recusa.
+- **Compatibilidade:** só o canal "input" ganhou texto (`pointer`, `caps`); o resto não mudou. Desktop: nenhuma tela ou comando mudou de comportamento sem a fonte `Device`.
+- **Testes:** `cargo test --lib` e `vue-tsc` no Windows. Kotlin, Swift e JNI **não foram compilados** (sem Android SDK/NDK e sem Mac).
+
+A primeira correção (DS4 quando o XInput está cheio) vale só no PC que transmite. A abertura direta em D-Input precisa da versão nova no PC que transmite **e** no app do aparelho; a página web vem do PC que transmite. Versões antigas ignoram os campos novos (`mode` no `welcome`, `reason`) e continuam funcionando como antes.
 
 ### Abertura direta em D-Input (página web e app)
 

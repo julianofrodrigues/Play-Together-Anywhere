@@ -25,11 +25,13 @@ pub mod congestion;
 pub mod convert;
 #[cfg(windows)]
 mod encoder_win;
+pub mod ingest;
 pub mod mailbox;
 pub mod media;
 pub mod opus;
 pub mod pacer;
 pub mod sender;
+pub mod touch;
 #[cfg(windows)]
 mod wgc_win;
 
@@ -49,6 +51,29 @@ use crate::transport::Frame;
 pub use media::CaptureSource;
 use media::{MediaPipeline, MediaUpdate, SendParams};
 use sender::{InputRouter, ViewerConn, ViewerEvent};
+use touch::{TouchCmd, TouchRouter};
+
+/// (v0.5.5) Este aparelho transmite a própria tela (Android e iOS). Nos testes também, para
+/// exercitar a fonte `Device` sem um celular.
+pub const CAN_SEND_DEVICE: bool = cfg!(any(target_os = "android", target_os = "ios", test));
+
+/// (v0.5.5) Quem recebe os toques que o mouse de um PC faz na tela deste celular (veja `touch.rs`).
+pub type TouchSink = Arc<dyn Fn(&[TouchCmd]) + Send + Sync>;
+
+/// (v0.5.5) Qualidade da transmissão escolhida pelo dono do celular: automática (pela rota de
+/// cada amigo, como sempre foi), ou forçada para rede local (alta) ou Internet (baixa).
+#[derive(Debug, Clone, Copy, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RouteProfile {
+    #[default]
+    Auto,
+    Lan,
+    Internet,
+}
+
+/// (v0.5.5) Sem notícias de um dedo por este tempo, ele é solto (um "up" perdido no canal sem
+/// retransmissão não pode deixar o toque preso na tela do celular).
+pub const TOUCH_IDLE_RELEASE: Duration = Duration::from_millis(1500);
 
 /// Maior SDP aceito vindo do outro PC.
 pub const MAX_SDP: usize = 64 * 1024;
@@ -117,6 +142,9 @@ fn list_sources() -> SourceList {
 fn source_label(source: CaptureSource) -> Result<String, String> {
     match source {
         CaptureSource::Monitor => Ok("Tela inteira".into()),
+        // (v0.5.5) Só o celular captura a própria tela (o Windows usa Monitor ou Window).
+        CaptureSource::Device if CAN_SEND_DEVICE => Ok("Tela do celular".into()),
+        CaptureSource::Device => Err("Só um celular transmite a tela dele.".into()),
         #[cfg(windows)]
         CaptureSource::Window { id } => wgc_win::find_window(id)
             .map(|w| w.title)
@@ -195,6 +223,12 @@ pub struct OutgoingView {
     /// Taxa de vídeo atual, em bit/s (cada amigo recebe essa taxa).
     pub bitrate: u32,
     pub viewers: Vec<ViewerView>,
+    /// (v0.5.5) A fonte é a tela deste celular.
+    pub device: bool,
+    /// (v0.5.5) O mouse de quem assiste pode tocar a tela (só com `device`).
+    pub touch_control: bool,
+    /// (v0.5.5) Qualidade: automática, rede local ou Internet.
+    pub profile: RouteProfile,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -315,16 +349,31 @@ struct Broadcast {
     /// este PC caiu. Quando o mesmo amigo volta a se conectar, recebe a oferta de novo sozinho,
     /// sem ninguém precisar parar e transmitir outra vez.
     away: BTreeSet<String>,
+    /// (v0.5.5) A fonte é a tela deste celular (`CaptureSource::Device`): só nela o mouse de
+    /// quem assiste pode tocar a tela.
+    device: bool,
+    /// (v0.5.5) Qualidade escolhida pelo dono (automática, rede local ou Internet).
+    profile: RouteProfile,
 }
 
 impl Broadcast {
+    /// (v0.5.5) Taxa de vídeo de partida conforme o perfil: o da rota dos amigos (`Auto`, como
+    /// sempre foi) ou o valor fixo da rede local / da Internet.
+    fn profile_base(&self) -> u32 {
+        match self.profile {
+            RouteProfile::Auto => self.base_bitrate,
+            RouteProfile::Lan => SendParams::for_route(LinkKind::Lan).video_bitrate,
+            RouteProfile::Internet => SendParams::for_route(LinkKind::Internet).video_bitrate,
+        }
+    }
+
     /// (v0.5.3) Reaplica a taxa de vídeo depois de mudar a rota ou o limite de alguém.
     ///
     /// (v0.5.4) Também os limites automáticos (perda na rede de cada amigo) e a largura máxima.
     fn apply_bitrate(&self) {
         let active = || self.viewers.values().filter(|v| v.active());
         let caps = active().flat_map(|v| [v.cap, v.auto_cap]).flatten();
-        let bps = effective_bitrate(self.base_bitrate, caps);
+        let bps = effective_bitrate(self.profile_base(), caps);
         if self.media.video_bitrate() != bps {
             self.media.set_video_bitrate(bps);
         }
@@ -354,6 +403,9 @@ struct SState {
     /// (v0.4.3) Quem assistia (chave pública do amigo, sid) quando a conexão caiu. Se a mesma
     /// transmissão chegar de novo pelo mesmo amigo, o player abre sozinho (como em "Voltar").
     resume_hint: Option<(String, u32)>,
+    /// (v0.5.5) O dono deste celular permitiu que o mouse de quem assiste toque a tela dele.
+    /// Começa desligado em toda transmissão.
+    touch_control: bool,
 }
 
 type Listener = Box<dyn Fn(StreamSnapshot) + Send + Sync>;
@@ -365,6 +417,11 @@ pub struct StreamService {
     listener: Mutex<Option<Listener>>,
     /// Só nos testes: sem STUN.
     net_override: Mutex<Option<NetConfig>>,
+    /// (v0.5.5) Dedos que o mouse de quem assiste põe na tela deste celular.
+    touch: Mutex<TouchRouter>,
+    touch_sink: Mutex<Option<TouchSink>>,
+    /// Toques validados entregues ao executor (para o diagnóstico `touch_diag`).
+    touch_received: std::sync::atomic::AtomicU64,
     me: Weak<StreamService>,
 }
 
@@ -411,6 +468,9 @@ impl StreamService {
             state: Mutex::new(SState { next_sid: 1, next_link: 1, ..Default::default() }),
             listener: Mutex::new(None),
             net_override: Mutex::new(None),
+            touch: Mutex::new(TouchRouter::default()),
+            touch_sink: Mutex::new(None),
+            touch_received: std::sync::atomic::AtomicU64::new(0),
             me: me.clone(),
         })
     }
@@ -422,6 +482,105 @@ impl StreamService {
 
     pub fn set_listener(&self, f: impl Fn(StreamSnapshot) + Send + Sync + 'static) {
         *self.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(f));
+    }
+
+    // -----------------------------------------------------------------------
+    // (v0.5.5) Mouse do PC tocando a tela deste celular (veja `touch.rs`)
+    // -----------------------------------------------------------------------
+
+    /// Define quem executa os toques (no Android, o `TouchInjectorService`). Sem executor, o
+    /// controle pelo mouse fica indisponível mesmo com a permissão ligada.
+    pub fn set_touch_sink(&self, sink: TouchSink) {
+        *self.touch_sink.lock().unwrap_or_else(|p| p.into_inner()) = Some(sink);
+    }
+
+    fn touch_sink(&self) -> Option<TouchSink> {
+        self.touch_sink.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn run_touch(&self, cmds: Vec<TouchCmd>) {
+        if cmds.is_empty() {
+            return;
+        }
+        self.touch_received.fetch_add(cmds.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        if let Some(sink) = self.touch_sink() {
+            sink(&cmds);
+        }
+    }
+
+    /// Solta os dedos de um amigo (`Some`) ou de todos (`None`): saiu, caiu, perdeu a permissão
+    /// ou a transmissão acabou. Nenhum toque pode ficar preso na tela do celular.
+    fn release_touch(&self, link: Option<u64>) {
+        let cmds = {
+            let mut r = self.touch.lock().unwrap_or_else(|p| p.into_inner());
+            match link {
+                Some(id) => r.release(id),
+                None => r.release_all(),
+            }
+        };
+        self.run_touch(cmds);
+    }
+
+    /// Liga ou desliga a permissão de o mouse de quem assiste tocar a tela. Desligar solta tudo
+    /// na hora. Só vale numa transmissão da tela do celular.
+    pub fn set_touch_control(&self, on: bool) -> Result<(), String> {
+        let conns = {
+            let mut st = self.lock();
+            let b = st.broadcast.as_ref().filter(|b| b.device).ok_or("Só dá para liberar o mouse transmitindo a tela do celular.")?;
+            let conns: Vec<Arc<ViewerConn>> = b.viewers.values().filter_map(|v| v.conn.clone()).collect();
+            st.touch_control = on;
+            conns
+        };
+        if !on {
+            self.release_touch(None);
+        }
+        // Quem assiste fica sabendo na hora (o player mostra ou esconde o botão do mouse).
+        tauri::async_runtime::spawn(async move {
+            for c in conns {
+                c.set_touch(on).await;
+            }
+        });
+        self.publish();
+        Ok(())
+    }
+
+    /// Um evento de ponteiro de quem assiste (`link_id`, conexão `gen`). Só é executado se: a
+    /// transmissão é a tela deste celular, o dono permitiu, o amigo ainda está na transmissão
+    /// e há um executor.
+    fn on_pointer(&self, sid: u32, link_id: u64, gen: u64, ev: touch::PointerEvent) {
+        let allowed = {
+            let st = self.lock();
+            st.touch_control
+                && st
+                    .broadcast
+                    .as_ref()
+                    .filter(|b| b.sid == sid && b.device)
+                    .and_then(|b| b.viewers.get(&link_id))
+                    .is_some_and(|v| v.gen == gen && v.phase == ViewerPhase::Watching)
+        };
+        if !allowed {
+            return;
+        }
+        let cmds = self.touch.lock().unwrap_or_else(|p| p.into_inner()).apply(link_id, ev, Instant::now());
+        self.run_touch(cmds);
+    }
+
+    /// Chamado de tempos em tempos: solta dedos sem notícia (um "up" perdido).
+    pub fn touch_tick(&self) {
+        let cmds = self.touch.lock().unwrap_or_else(|p| p.into_inner()).expire(Instant::now(), TOUCH_IDLE_RELEASE);
+        self.run_touch(cmds);
+    }
+
+    /// Escolhe a qualidade da transmissão: automática, rede local ou Internet.
+    pub fn set_profile(&self, profile: RouteProfile) -> Result<(), String> {
+        {
+            let mut st = self.lock();
+            let b = st.broadcast.as_mut().ok_or("Nenhuma transmissão em andamento.")?;
+            b.profile = profile;
+            b.apply_bitrate();
+        }
+        self.publish();
+        Ok(())
     }
 
     fn lock(&self) -> MutexGuard<'_, SState> {
@@ -438,7 +597,7 @@ impl StreamService {
     fn snapshot_locked(st: &SState) -> StreamSnapshot {
         let peer_of = |id: &u64| st.links.get(id).map(|l| (l.peer.display(), l.route));
         StreamSnapshot {
-            can_send: cfg!(windows),
+            can_send: cfg!(windows) || CAN_SEND_DEVICE,
             links: st
                 .links
                 .iter()
@@ -471,6 +630,9 @@ impl StreamService {
                         })
                     })
                     .collect(),
+                device: b.device,
+                touch_control: b.device && st.touch_control,
+                profile: b.profile,
             }),
             incoming: st.incoming.as_ref().and_then(|i| {
                 let (peer, route) = peer_of(&i.link_id)?;
@@ -522,6 +684,7 @@ impl StreamService {
     }
 
     fn unregister(&self, id: u64) {
+        self.release_touch(Some(id));
         let stale = self.mutate(|st| {
             let link = st.links.remove(&id)?;
             if let Some(inc) = take_if(&mut st.incoming, |i| i.link_id == id) {
@@ -587,8 +750,8 @@ impl StreamService {
 
     /// Começa a transmitir `source` para os amigos `link_ids`.
     pub async fn start(&self, source: CaptureSource, link_ids: Vec<u64>) -> Result<(), String> {
-        if !cfg!(windows) {
-            return Err("A transmissão de tela só funciona no Windows.".into());
+        if !(cfg!(windows) || CAN_SEND_DEVICE) {
+            return Err("A transmissão de tela só funciona no Windows e no celular.".into());
         }
         let mut ids = link_ids;
         ids.sort_unstable();
@@ -621,7 +784,11 @@ impl StreamService {
                 warning: None,
                 next_gen: 1,
                 away: BTreeSet::new(),
+                device: source == CaptureSource::Device,
+                profile: RouteProfile::Auto,
             });
+            // (v0.5.5) Controle pelo mouse: sempre desligado numa transmissão nova.
+            st.touch_control = false;
             st.notice = None;
             (sid, media)
         };
@@ -715,6 +882,12 @@ impl StreamService {
             conn.stop().await;
             return Err("A transmissão foi cancelada.".into());
         };
+        // (v0.5.5) O amigo já nasce sabendo se o mouse pode tocar a tela.
+        let touch = {
+            let st = self.lock();
+            st.touch_control && st.broadcast.as_ref().is_some_and(|b| b.device)
+        };
+        conn.set_touch(touch).await;
         send(&tx, &Msg::StreamOffer { sid, sdp: conn.offer.clone() });
         self.publish();
         Ok(())
@@ -842,7 +1015,15 @@ impl StreamService {
                 self.set_viewer_auto_cap(sid, link_id, gen, cap);
                 None
             }
+            ViewerEvent::Pointer(p) => {
+                self.on_pointer(sid, link_id, gen, p);
+                None
+            }
         };
+        // (v0.5.5) Quem saiu ou caiu não deixa dedo preso na tela do celular.
+        if matches!(ev, ViewerEvent::Failed | ViewerEvent::Closed) {
+            self.release_touch(Some(link_id));
+        }
         stop_later(stale.into_iter().collect());
     }
 
@@ -869,6 +1050,7 @@ impl StreamService {
 
     /// O amigo saiu ou recusou. A transmissão continua para os outros.
     fn on_leave(&self, link_id: u64, sid: u32, reason: String) {
+        self.release_touch(Some(link_id));
         let stale = self.mutate(|st| {
             let b = st.broadcast.as_mut().filter(|b| b.sid == sid)?;
             let v = b.viewers.get_mut(&link_id)?;
@@ -936,8 +1118,15 @@ impl StreamService {
                 }
             }
             b.media.stop();
+            // (v0.5.5) A tela do celular: o código nativo percebe o fim pelo controle e para.
+            if b.device {
+                ingest::end();
+            }
+            st.touch_control = false;
             Some((conns, txs))
         });
+        // (v0.5.5) Nenhum toque sobra na tela do celular depois do fim da transmissão.
+        self.release_touch(None);
         let Some((conns, txs)) = ended else { return };
         for tx in txs {
             send(&tx, &Msg::StreamStop { sid, reason: String::new() });
@@ -1151,6 +1340,39 @@ pub fn stream_viewer_rejoin(svc: State<'_, Arc<StreamService>>, sid: u32) -> Res
 #[tauri::command]
 pub fn stream_viewer_dismiss(svc: State<'_, Arc<StreamService>>, sid: u32) {
     svc.viewer_dismiss(sid);
+}
+
+/// (v0.5.5) Libera ou bloqueia o mouse de quem assiste na tela deste celular.
+#[tauri::command]
+pub fn stream_touch_control(svc: State<'_, Arc<StreamService>>, enabled: bool) -> Result<(), String> {
+    svc.set_touch_control(enabled)
+}
+
+/// (v0.5.5) Diagnóstico do mouse do PC: quantos toques chegaram e quantos o Android executou.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TouchDiag {
+    /// Toques validados que saíram do Rust para o executor.
+    pub received: u64,
+    /// Toques que o executor nativo aceitou.
+    pub executed: u64,
+    /// Último erro do executor (por exemplo, Acessibilidade desligada).
+    pub last_error: Option<String>,
+}
+
+#[tauri::command]
+pub fn touch_diag(svc: State<'_, Arc<StreamService>>) -> TouchDiag {
+    #[cfg(mobile)]
+    let (executed, last_error) = tauri_plugin_pta_controller::touch_status();
+    #[cfg(not(mobile))]
+    let (executed, last_error) = (0u64, None::<String>);
+    TouchDiag { received: svc.touch_received.load(std::sync::atomic::Ordering::Relaxed), executed, last_error }
+}
+
+/// (v0.5.5) Qualidade da transmissão: automática, rede local ou Internet.
+#[tauri::command]
+pub fn stream_profile(svc: State<'_, Arc<StreamService>>, profile: RouteProfile) -> Result<(), String> {
+    svc.set_profile(profile)
 }
 
 #[tauri::command]

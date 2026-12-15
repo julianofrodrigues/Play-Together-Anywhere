@@ -66,6 +66,8 @@ export interface ControllersSnapshot {
   slots: PlayerSlot[];
   pairing: { pin: string; expiresAt: number } | null;
   backend: "vigem" | "mock";
+  /** (v0.5.5) Modo Hub do celular: o P1 é do Host e quem entra começa no P2. */
+  hostSlotReserved?: boolean;
 }
 
 /** Espelha `PeerId` em src-tauri/src/auth.rs. */
@@ -176,6 +178,25 @@ export interface StreamOutgoing {
   /** Taxa de vídeo por amigo, em bit/s. */
   bitrate: number;
   viewers: StreamViewer[];
+  /** (v0.5.5) A fonte é a tela deste celular. Opcional: o backend antigo não manda. */
+  device?: boolean;
+  /** (v0.5.5) O mouse de quem assiste pode tocar a tela deste celular. */
+  touchControl?: boolean;
+  /** (v0.5.5) Qualidade: automática, rede local ou Internet. */
+  profile?: RouteProfile;
+}
+
+/** Espelha `RouteProfile` em src-tauri/src/stream/mod.rs. */
+export type RouteProfile = "auto" | "lan" | "internet";
+
+/** Espelha `HubMobileStatus` em src-tauri/src/pad_touch.rs. */
+export interface HubMobileStatus {
+  /** Este aparelho sabe executar toques (celular com o executor nativo). */
+  available: boolean;
+  /** O P1 é do celular Host: quem entra começa no P2. */
+  hostSlot: boolean;
+  /** Botões e analógicos dos outros jogadores viram toques nesta tela. */
+  padTouch: boolean;
 }
 
 /** Espelha `IncomingView` em src-tauri/src/stream/mod.rs: um amigo transmitindo para você. */
@@ -209,7 +230,7 @@ export interface StreamSources {
 }
 
 /** Espelha `CaptureSource` em src-tauri/src/stream/media.rs. */
-export type CaptureSource = { kind: "monitor" } | { kind: "window"; id: number };
+export type CaptureSource = { kind: "monitor" } | { kind: "window"; id: number } | { kind: "device" };
 
 /** Espelha `StreamSnapshot` em src-tauri/src/stream/mod.rs. */
 export interface StreamSnapshot {

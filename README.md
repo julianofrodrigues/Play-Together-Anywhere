@@ -1,6 +1,11 @@
 # Play Together Anywhere
 
-**Versão: v0.5.4** (lobby no celular, modo PlayStation no controle do app, celulares de vários aparelhos na mesma transmissão e menos atraso na rede local). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+<p align="center">
+  <img src="doc/img/logo.png" alt="Logotipo do Play Together Anywhere" width="160" />
+</p>
+
+
+**Versão: v0.5.5** (o celular como Host: transmite a tela e o som para o PC ou a TV, o mouse do PC toca a tela do celular, e outros celulares viram controles no Hub). O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
 
 **Autor:** Juliano Ferreira Rodrigues. © Juliano Ferreira Rodrigues, licença MIT (veja [Licença](#licença)).
 
@@ -31,6 +36,58 @@ Você não precisa instalar Node, Rust nem nada de programação.
 Requisitos: Windows 10 ou 11, 64 bits. Para transmitir a tela com pouco atraso, uma placa de vídeo com codificador H.264 (NVIDIA GTX 600 ou mais nova, Intel HD Graphics 4000 ou mais nova, AMD Radeon HD 7000 ou mais nova). Sem ela, o app usa o codificador por software do Windows, que pesa mais na CPU.
 
 Quem já usa uma versão anterior pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Use a mesma versão em todos os PCs.** A v0.4.4 ainda conversa com a v0.4.1 e a v0.4.3, mas as correções só valem com ela nos dois lados. A v0.4.0 não conversa com as versões mais novas.
+
+## Novidades da v0.5.5 (celular Host)
+
+O app do celular agora faz **tudo o que o do PC faz** (receber e transmitir, amigos `Nick#ID`, aprovar convites, slots P1 a P4, Modo Escuro e Modo Claro), mais o que só o celular tem.
+
+### Transmitir a tela do celular para o PC ou a TV
+
+1. No painel **Transmissão de tela**, toque em **📺 Transmitir**, deixe **📱 Tela do celular** marcado e escolha os amigos.
+2. O sistema pergunta se você permite gravar ou transmitir a tela. Aceite. Uma notificação **"Transmitindo a tela"** (com o botão **Parar**) fica na barra enquanto durar.
+3. No PC (ou no navegador da TV), o amigo vê **"Fulano quer transmitir para você"** e escolhe **🎮 Jogar**. Abra o jogo no celular e jogue.
+
+| | Android | iPhone |
+| --- | --- | --- |
+| Imagem | `MediaProjection` + codificador H.264 do próprio aparelho (`MediaCodec`, hardware) | `ReplayKit` (extensão de transmissão) + H.264 do aparelho (`VideoToolbox`) |
+| Som | Som interno do sistema (`AudioPlaybackCapture`, Android 10+; apps que proíbem a captura ficam mudos) | Som do app em execução (limite do ReplayKit) |
+| Como começa | Aviso do sistema ao tocar em Transmitir | Seletor do sistema: toque em **Iniciar transmissão** |
+| Mouse do PC toca a tela | ✅ | ❌ (o iOS não deixa nenhum app tocar a tela) |
+
+- **Qualidade (rede local x Internet):** na transmissão, escolha **Automático**, **🏠 Rede local** (20 Mbit/s por amigo) ou **🌐 Internet** (8 Mbit/s). A taxa ainda cai sozinha se o Wi-Fi do amigo perder pacotes. Isto também vale para o PC que transmite.
+- **Girar o celular** troca a imagem para a nova orientação sozinha.
+
+### Mouse do PC controlando a tela do celular (jogos touch e tela cheia)
+
+Jogos de toque não têm manete. Com o mouse liberado, quem assiste no PC joga como se fosse o dedo:
+
+1. **No celular (uma vez):** ligue em **Configurações > Acessibilidade** o serviço **Play Together Anywhere (toques)**. Ele só executa toques: não lê a tela e não observa o que você faz (o botão **Abrir Acessibilidade** do app leva até lá).
+2. **No celular, durante a transmissão:** marque **🖱️ Permitir que o mouse do PC toque a tela deste celular**. Começa **desligado** em toda transmissão e você desliga quando quiser.
+3. **No PC:** no player, aparece o botão **🖱️ Mouse na tela**. Ligado: **clique** = toque, **arrastar** = deslizar, **roda do mouse** = rolar. O ponto clicado é calculado sobre a imagem real do celular (as faixas pretas dos lados são ignoradas), então o toque cai onde o mouse está, em qualquer tamanho de janela.
+
+Só um amigo toca por vez. Se o amigo sair, a conexão cair ou você desligar a permissão, qualquer toque em andamento é solto na hora.
+
+### Hub de controles: celulares como controles do celular Host
+
+Não há painel próprio: o Hub liga sozinho enquanto o celular transmite a tela dele.
+
+- Outros celulares entram pelo convite **Nick#ID**, pelo **QR Code** ou pelo código e viram os controles. Enquanto o celular transmite, o **P1** é dele e quem entra ocupa **P2, P3, P4**. Fora da transmissão, os slots voltam ao normal.
+- Eles enviam o toque na tela ou a manete física que estiver ligada a eles.
+- **Os botões dos outros jogadores tocam a tela do celular** (com o serviço de Acessibilidade ligado): botões e analógicos viram toques em pontos fixos (layout padrão de jogo em paisagem; o seu próprio layout vai em `pad-touch.json` na pasta de dados do app).
+- **Visual do celular:** a tela inicial voltou ao visual anterior (uma coluna com rolagem vertical, sem abas). Só as funções novas foram acrescentadas.
+- Jogando no PC pela transmissão, os celulares pareados por QR Code ou código seguem para o jogo do PC sozinhos (**📺 Na transmissão**).
+- Aprovar ou recusar quem entra, mudar a ordem dos slots (P1 a P4) e desconectar funcionam como no PC, nos dois temas.
+
+### Limites desta versão (leia antes de usar)
+
+- **Nada disto foi compilado nem testado em aparelhos.** A máquina de desenvolvimento não tem Android SDK/NDK nem Mac. O que foi testado no PC: `cargo test --lib` com 204 testes passando (os 150 anteriores, todos os da versão Desktop, mais 54 novos), 145 testes Node (144 na primeira rodada; o que falhou, o do giroscópio no `controller-ui`, é o teste de navegador que estoura o tempo com a máquina carregada e passa quando roda sozinho) e `vue-tsc --noEmit` sem erros. O código Kotlin e Swift está escrito, mas **não compilado**; espere acertos na primeira compilação (veja [doc/mobile-host.md](doc/mobile-host.md#o-que-foi-e-o-que-não-foi-testado)).
+- **iPhone:** a transmissão exige adicionar a extensão ao projeto do Xcode uma vez (passo a passo em [src-tauri/ios-broadcast-extension/README.md](src-tauri/ios-broadcast-extension/README.md)), o app precisa ficar aberto durante a transmissão e o iOS não permite controle por mouse nem mapear controles em toques.
+- **Pareamento por Bluetooth** entre celulares não existe nesta versão (a página do controle roda numa WebView, sem acesso ao Bluetooth).
+- **Google Play:** serviços de Acessibilidade têm regras próprias na loja. Para publicar lá é preciso declarar o uso; instalando o APK direto não há esse passo.
+- **Slots:** o hub tem 4 posições (P1 a P4). Não há P5 em diante.
+- **Build e publicação são feitos por você.** A versão **0.5.5** está nos arquivos do projeto (`package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, plugin `pta-controller`), e a documentação está atualizada, mas gerar instaladores/APK (`npm run tauri build`, `npm run tauri android build`) e enviar ao repositório (`git commit` e `git push`) ficam com você: o assistente não executa esses passos.
+
+Use a v0.5.5 nos dois lados. Versões antigas conversam com a nova, mas ignoram os recursos novos (os avisos e pedidos novos são mensagens que elas não conhecem).
 
 ## Novidades da v0.5.4
 
@@ -801,6 +858,8 @@ No PowerShell, use `npm.cmd` no lugar de `npm` se o Windows bloquear scripts ("e
 
 O `npm run tauri build` gera os instaladores em `src-tauri/target/release/bundle/`. A primeira vez pode levar mais de 20 minutos. O script copia o instalador `.exe`, o `.msi` e a versão portátil para `release/v<versão>/` e gera o `SHA256SUMS.txt`. Para publicar, crie uma Release no GitHub com a tag da versão (por exemplo `v0.5.3`) e anexe os arquivos dessa pasta.
 
+**Celular:** `npm run tauri android build -- --apk --debug` gera um APK de teste, que já sai assinado e instala direto, em `src-tauri/gen/android/app/build/outputs/apk/universal/debug/`. O de release sai sem assinatura. O iOS só compila no macOS. Os comandos, os pré-requisitos e onde cada arquivo sai estão em [doc/mobile.md](doc/mobile.md#gerar-os-projetos-nativos-e-compilar).
+
 Para uma versão nova, troque o número em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. O rodapé do app lê a versão do `package.json` no build, e o script de release, a do `tauri.conf.json`. A pasta `release/` fica fora do Git, porque binários não devem ser versionados.
 
 ### Testes do backend
@@ -810,7 +869,7 @@ cd src-tauri
 cargo test
 ```
 
-São 127 testes (v0.5.3): 126 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes de cada versão estão descritos em [doc/historico.md](doc/historico.md) e [doc/testes.md](doc/testes.md). Os 84 da v0.3.0 cobrem:
+São 205 testes (v0.5.5): 204 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes de cada versão estão descritos em [doc/historico.md](doc/historico.md) e [doc/testes.md](doc/testes.md). Os 84 da v0.3.0 cobrem:
 
 - o convite de amigo: assinatura do Nick#ID (inclusive forjada e repetida), aprovação, recusa, amigo confiável, convite de uso único e sala cheia;
 - a conexão **LAN Direta** ponta a ponta (descoberta por UDP, WebSocket, cartão e entrada no controle virtual) e a **Internet P2P** ponta a ponta com WebRTC real (dois pares no mesmo PC, sem STUN);
@@ -898,7 +957,7 @@ Veja a pasta [`doc/`](doc/README.md): arquitetura, controles de celular, protoco
 
 ## Observações
 
-- Os ícones em `src-tauri/icons/` são provisórios. Para gerar o conjunto completo a partir de uma imagem sua, use `npx tauri icon caminho/da/imagem.png`.
+- Os ícones em `src-tauri/icons/` (PC e iOS) e os do Android vêm de `src-tauri/icons/source/app-icon.png`. Para trocar, substitua a imagem e rode `npm run tauri icon src-tauri/icons/source/app-icon.png` (no Android, veja o passo extra em [doc/mobile.md](doc/mobile.md)).
 - Se você apagar o item `org.playtogetheranywhere.app` do cofre do sistema, uma nova identidade será criada na próxima abertura. A anterior não pode ser recuperada.
 - O projeto ViGEmBus foi arquivado pelo autor, mas o instalador continua disponível e funcional no Windows 10 e 11.
 

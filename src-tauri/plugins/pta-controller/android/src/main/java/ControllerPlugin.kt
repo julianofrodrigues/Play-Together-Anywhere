@@ -4,26 +4,34 @@ import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.hardware.input.InputManager
 import android.hardware.usb.UsbManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Window
 import android.view.WindowManager
 import android.webkit.WebView
+import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import app.tauri.PermissionState
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
@@ -58,8 +66,43 @@ class ToggleArgs {
  * - `landscape`: trava o controle em paisagem.
  * - `immersive` (v0.5.3): tela cheia do Remote Play (sem barras, por baixo do notch, tela ligada).
  */
-@TauriPlugin
+@InvokeArg
+class CaptureArgs {
+    var on: Boolean = false
+    /** Capturar também o som interno (Android 10+, pede a permissão de gravação). */
+    var audio: Boolean = true
+    /** Maior aresta da imagem, em pixels (0 = tamanho da tela). */
+    var maxWidth: Int = 0
+}
+
+@InvokeArg
+class AccessArgs {
+    /** `true` abre a tela de Acessibilidade do sistema para o usuário ligar o executor de toques. */
+    var open: Boolean = false
+}
+
+@InvokeArg
+class TouchEvArg {
+    var id: Int = 0
+    /** 0 toca, 1 move, 2 solta, 3 cancela. */
+    var action: Int = 0
+    var x: Float = 0f
+    var y: Float = 0f
+    var pressure: Float = 1f
+}
+
+@InvokeArg
+class TouchArgs {
+    var events: Array<TouchEvArg> = arrayOf()
+}
+
+@TauriPlugin(
+    permissions = [Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "audio")],
+)
 class ControllerPlugin(private val activity: Activity) : Plugin(activity), InputManager.InputDeviceListener {
+    /** (v0.5.5) Pedido de captura em andamento (o consentimento do sistema é assíncrono). */
+    private var captureArgs: CaptureArgs? = null
+    private var captureAudio = false
     private val main = Handler(Looper.getMainLooper())
     private val inputManager = activity.getSystemService(Context.INPUT_SERVICE) as InputManager
     private val input = PadInput()
@@ -171,6 +214,118 @@ class ControllerPlugin(private val activity: Activity) : Plugin(activity), Input
         val on = invoke.parseArgs(ToggleArgs::class.java).on
         activity.runOnUiThread { applyImmersive(on) }
         invoke.resolve()
+    }
+
+    // ------------------------------------------------------------------ (v0.5.5) captura de tela
+
+    /**
+     * Liga (`on`) ou desliga a captura de tela e do som interno. Ligar mostra o aviso do sistema
+     * "Começar a gravar ou transmitir?" (obrigatório: só o usuário concede a captura) e resolve
+     * `{ width, height, audio }` quando o codificador começa. O Rust só manda os quadros adiante
+     * quando existe uma transmissão (veja `ScreenCaptureService`).
+     */
+    @Command
+    fun capture(invoke: Invoke) {
+        val args = invoke.parseArgs(CaptureArgs::class.java)
+        if (!args.on) {
+            ScreenCaptureService.stop(activity)
+            invoke.resolve()
+            return
+        }
+        // Uma captura que ficou ligada de antes não bloqueia mais: o serviço recomeça com o
+        // consentimento novo (`ScreenCaptureService.onStartCommand`).
+        if (!ScreenBridge.available) {
+            invoke.reject("Este app foi compilado sem a captura de tela.")
+            return
+        }
+        captureArgs = args
+        val wantsAudio = args.audio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        if (wantsAudio && getPermissionState("audio") != PermissionState.GRANTED) {
+            requestPermissionForAlias("audio", invoke, "audioPermissionResult")
+        } else {
+            captureAudio = wantsAudio
+            askProjection(invoke)
+        }
+    }
+
+    @PermissionCallback
+    fun audioPermissionResult(invoke: Invoke) {
+        // Sem a permissão a tela é transmitida sem som (o usuário é avisado pelo resultado).
+        captureAudio = getPermissionState("audio") == PermissionState.GRANTED
+        askProjection(invoke)
+    }
+
+    private fun askProjection(invoke: Invoke) {
+        val mpm = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startActivityForResult(invoke, mpm.createScreenCaptureIntent(), "projectionResult")
+    }
+
+    @ActivityCallback
+    fun projectionResult(invoke: Invoke, result: ActivityResult) {
+        val data = result.data
+        if (result.resultCode != Activity.RESULT_OK || data == null) {
+            invoke.reject("A captura de tela não foi permitida.")
+            return
+        }
+        // O consentimento vale para um único uso e precisa chegar ao serviço agora.
+        val args = captureArgs ?: CaptureArgs()
+        ScreenCaptureService.start(activity, result.resultCode, data, captureAudio, args.maxWidth) { r ->
+            main.post {
+                r.onSuccess {
+                    val ret = JSObject()
+                    ret.put("width", it.width)
+                    ret.put("height", it.height)
+                    ret.put("audio", it.audio)
+                    invoke.resolve(ret)
+                }.onFailure { invoke.reject(it.message ?: "Não foi possível iniciar a captura de tela.") }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ (v0.5.5) toques
+
+    /**
+     * Executa toques validados pelo Rust (mouse do PC e controles do Hub). Chamado pelo próprio
+     * Rust (`PluginHandle::run_mobile_plugin`), sem passar pela WebView, que fica pausada com o
+     * jogo na frente. Sem o serviço de Acessibilidade ligado, rejeita.
+     */
+    @Command
+    fun touch(invoke: Invoke) {
+        val service = TouchInjectorService.instance
+        if (service == null) {
+            android.util.Log.w("PtaTouch", "toque recebido, mas o serviço de Acessibilidade está desligado")
+            invoke.reject("O serviço de Acessibilidade do Play Together Anywhere (toques) está desligado.")
+            return
+        }
+        val events = invoke.parseArgs(TouchArgs::class.java).events
+        android.util.Log.d("PtaTouch", "recebidos ${events.size} evento(s) de toque")
+        service.inject(events.map { TouchInjectorService.Ev(it.id, it.action, it.x, it.y) })
+        invoke.resolve()
+    }
+
+    /**
+     * Estado do executor de toques: `{ supported, enabled }`. Com `open: true`, abre a tela de
+     * Acessibilidade do sistema (o usuário liga o serviço "Play Together Anywhere (toques)").
+     */
+    @Command
+    fun access(invoke: Invoke) {
+        val args = invoke.parseArgs(AccessArgs::class.java)
+        if (args.open) {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(intent)
+        }
+        val ret = JSObject()
+        ret.put("supported", true)
+        ret.put("enabled", TouchInjectorService.enabled)
+        ret.put("capturing", ScreenCaptureService.running)
+        // Resultado real dos gestos no Android (diagnóstico do mouse do PC).
+        val st = TouchInjectorService.Companion.Stats
+        ret.put("gestSent", st.sent)
+        ret.put("gestDone", st.completed)
+        ret.put("gestCancelled", st.cancelled)
+        ret.put("gestRefused", st.refused)
+        ret.put("gestIssue", st.lastIssue)
+        invoke.resolve(ret)
     }
 
     @Command

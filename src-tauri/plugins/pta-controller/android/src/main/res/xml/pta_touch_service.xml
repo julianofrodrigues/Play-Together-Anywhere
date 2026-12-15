@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  (v0.5.5) Serviço de Acessibilidade do Play Together Anywhere: SÓ executa toques.
+
+  - Sem `accessibilityEventTypes` (o padrão é nenhum): o serviço não recebe eventos do sistema.
+  - Sem `canRetrieveWindowContent`: não lê o conteúdo de nenhuma tela.
+  - `canPerformGestures`: o único poder pedido, para tocar a tela quando o mouse de um PC
+    controla este celular ou quando os controles do Hub jogam por ele.
+  O usuário liga o serviço em Configurações > Acessibilidade e pode desligar quando quiser.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/pta_touch_service_description"
+    android:notificationTimeout="0" />

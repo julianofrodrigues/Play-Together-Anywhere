@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import type { StreamSnapshot, StreamViewer } from "../types";
+import { computed, onUnmounted, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import type { RouteProfile, StreamSnapshot, StreamViewer } from "../types";
 import ConnectionBadge from "./ConnectionBadge.vue";
 import { isMobile } from "../composables/usePlatform";
+import { access, captureNotice, refreshAccess } from "../composables/useScreenCapture";
 
 const props = defineProps<{
   snapshot: StreamSnapshot | null;
@@ -21,9 +23,49 @@ const emit = defineEmits<{
   rejoin: [sid: number];
   dismiss: [sid: number];
   clearNotice: [];
+  /** (v0.5.5) Liberar ou bloquear o mouse de quem assiste na tela deste celular. */
+  touch: [enabled: boolean];
+  /** (v0.5.5) Qualidade: automática, rede local ou Internet. */
+  profile: [profile: RouteProfile];
+  /** (v0.5.5) Abrir a Acessibilidade do sistema (liga o executor de toques). */
+  openAccess: [];
 }>();
 
+const profiles: { id: RouteProfile; label: string; hint: string }[] = [
+  { id: "auto", label: "Automático", hint: "Segue a rota de cada amigo: rede local usa mais taxa, Internet usa menos." },
+  { id: "lan", label: "🏠 Rede local", hint: "Taxa alta (20 Mbit/s por amigo). Use no mesmo Wi-Fi." },
+  { id: "internet", label: "🌐 Internet", hint: "Taxa baixa (8 Mbit/s por amigo). Use fora de casa ou com Wi-Fi fraco." },
+];
+
 const outgoing = computed(() => props.snapshot?.outgoing ?? null);
+
+/**
+ * (v0.5.5) Diagnóstico do mouse do PC, só com a permissão ligada: quantos toques chegaram do PC e
+ * quantos o Android executou. "Chegou 0" = o PC não está mandando; "executou 0" = o serviço de
+ * Acessibilidade não está tocando a tela (o erro dele aparece).
+ */
+const touchDiag = ref<{ received: number; executed: number; lastError: string | null } | null>(null);
+let diagTimer: ReturnType<typeof setInterval> | undefined;
+watch(
+  () => outgoing.value?.device === true && outgoing.value?.touchControl === true,
+  (on) => {
+    clearInterval(diagTimer);
+    touchDiag.value = null;
+    if (!on) return;
+    const poll = async () => {
+      try {
+        touchDiag.value = await invoke("touch_diag");
+      } catch {
+        /* backend antigo */
+      }
+      void refreshAccess();
+    };
+    void poll();
+    diagTimer = setInterval(poll, 2000);
+  },
+  { immediate: true },
+);
+onUnmounted(() => clearInterval(diagTimer));
 const incoming = computed(() => props.snapshot?.incoming ?? null);
 /** Aviso "Jogar / Recusar" (não aparece quando a oferta é resposta a "Voltar"). */
 const offer = computed(() => (incoming.value?.phase === "offered" && !incoming.value.rejoin ? incoming.value : null));
@@ -51,7 +93,7 @@ const viewerText: Record<StreamViewer["phase"], string> = {
           class="btn"
           type="button"
           :disabled="busy || !snapshot?.links.length || !snapshot?.canSend"
-          :title="snapshot?.canSend ? '' : 'A captura de tela só existe no Windows.'"
+          :title="snapshot?.canSend ? '' : 'Este aparelho não consegue capturar a tela.'"
           @click="emit('setup')"
         >
           📺 Transmitir
@@ -74,6 +116,59 @@ const viewerText: Record<StreamViewer["phase"], string> = {
             · {{ Math.round(outgoing.bitrate / 1_000_000) }} Mbit/s por amigo
           </template>
         </p>
+        <!-- (v0.5.5) Painel da sala: qualidade (rede local x Internet) e, na tela do celular, o mouse do PC. -->
+        <div class="room" role="group" aria-label="Ajustes da transmissão">
+          <div class="room__row">
+            <span class="label">Qualidade</span>
+            <div class="seg" role="radiogroup" aria-label="Qualidade da transmissão">
+              <button
+                v-for="p in profiles"
+                :key="p.id"
+                class="seg__btn"
+                type="button"
+                role="radio"
+                :aria-checked="(outgoing.profile ?? 'auto') === p.id"
+                :class="{ 'seg__btn--on': (outgoing.profile ?? 'auto') === p.id }"
+                :title="p.hint"
+                :disabled="busy"
+                @click="emit('profile', p.id)"
+              >
+                {{ p.label }}
+              </button>
+            </div>
+          </div>
+          <div v-if="outgoing.device" class="room__row">
+            <label class="toggle" :title="'Quem assiste usa o mouse como se fosse o dedo: cliques, arrastar e roda do mouse tocam a tela deste celular.'">
+              <input
+                type="checkbox"
+                :checked="outgoing.touchControl ?? false"
+                :disabled="busy"
+                @change="emit('touch', ($event.target as HTMLInputElement).checked)"
+              />
+              <span>🖱️ Permitir que o mouse do PC toque a tela deste celular</span>
+            </label>
+          </div>
+          <p v-if="outgoing.device && outgoing.touchControl && !access.enabled" class="warn" role="alert">
+            {{
+              access.supported
+                ? "Para o mouse tocar a tela, ligue o serviço de Acessibilidade do app."
+                : "Este aparelho não executa toques (no iPhone, só dá para assistir e jogar com controles)."
+            }}
+            <button v-if="access.supported" class="btn btn--ghost btn--tiny" type="button" @click="emit('openAccess')">
+              Abrir Acessibilidade
+            </button>
+          </p>
+        </div>
+          <p v-if="touchDiag" class="hint" role="status">
+            Mouse: {{ touchDiag.received }} toques recebidos do PC · {{ touchDiag.executed }} executados
+            <template v-if="touchDiag.lastError"> · erro: {{ touchDiag.lastError }}</template>
+          </p>
+          <p v-if="touchDiag && access.enabled" class="hint" role="status">
+            Android: {{ access.gestSent ?? 0 }} gestos enviados · {{ access.gestDone ?? 0 }} concluídos ·
+            {{ access.gestCancelled ?? 0 }} cancelados · {{ access.gestRefused ?? 0 }} recusados
+            <template v-if="access.gestIssue"> · {{ access.gestIssue }}</template>
+          </p>
+        <p v-if="captureNotice" class="hint">{{ captureNotice }}</p>
         <ul class="list" aria-label="Quem está na transmissão">
           <li v-for="v in outgoing.viewers" :key="v.linkId">
             <div class="who">
@@ -248,6 +343,53 @@ const viewerText: Record<StreamViewer["phase"], string> = {
 
 .btn--tiny {
   padding: 0 var(--space-2);
+}
+
+.room {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.room__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.seg__btn {
+  padding: var(--space-1) var(--space-3);
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--text);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.seg__btn--on {
+  box-shadow: inset 0 0 0 2px var(--accent-bright);
+}
+
+.seg__btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.toggle {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  cursor: pointer;
 }
 
 .offer {

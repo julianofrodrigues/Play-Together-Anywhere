@@ -1,7 +1,7 @@
 [package]
 name = "tauri-plugin-pta-controller"
-version = "0.5.2"
-description = "Play Together Anywhere: manete física nativa (Android InputManager / iOS GameController), Foreground Service com tela bloqueada e Modo Economia OLED"
+version = "0.5.5"
+description = "Play Together Anywhere: manete física nativa (Android InputManager / iOS GameController), Foreground Service com tela bloqueada, Modo Economia OLED e (v0.5.5) captura de tela/áudio e execução de toques"
 edition = "2021"
 rust-version = "1.77"
 license = "MIT"
@@ -14,3 +14,9 @@ tauri-plugin = { version = "2", features = ["build"] }
 
 [dependencies]
 tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# (v0.5.5) Ponte JNI: os quadros de vídeo H.264 e o PCM chegam do Kotlin como arrays de bytes.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

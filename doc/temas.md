@@ -83,6 +83,20 @@ Para depender do tema dentro de um componente com escopo, escreva o seletor sem 
 - Botão pressionado: fundo `--accent` com texto `--on-accent`, o que funciona nos dois temas. **Nunca** mude tamanho ou posição no estado pressionado (`transform`, `width`, `margin`…): isso causava o flicker corrigido na v0.2.1 (veja [historico.md](historico.md)). O teste `o estado pressionado não muda o tamanho nem a posição do botão` falha se isso voltar.
 - A cor da barra do navegador (`<meta name="theme-color">`) acompanha o `--bg` do tema.
 
+## Logotipo e ícone (v0.5.5)
+
+| Uso | Arquivo | Origem |
+| --- | --- | --- |
+| Marca no painel, tema Escuro | `src/assets/brand/logo-dark.png` (192 px) | Controle com detalhes vermelhos, sem o nome |
+| Marca no painel, tema Claro | `src/assets/brand/logo-light.png` (192 px) | Controle com detalhes verdes, sem o nome |
+| Ícone do app (PC, Android, iOS) | `src-tauri/icons/source/app-icon.png` (1024 px) | Logotipo vermelho com o nome |
+| Logotipo do README | `doc/img/logo.png` | Cópia do `128x128@2x.png` gerado do ícone |
+
+- A marca fica na primeira linha do painel (`.dashboard__brand` em `DashboardView.vue`), com o botão de tema à direita, e não é um `<header>`. Ela tem 24 px de distância extra do topo da janela.
+- A imagem troca com o tema pelo `useTheme()` (`:src` calculado), e não por CSS. Assim não há duas imagens no DOM nem o problema do `:global()` descrito abaixo.
+- As imagens têm fundo escuro, então aparecem como um selo de 44 px com cantos arredondados (12 px) e sem sombra, nos dois temas.
+- As imagens originais (1024 px) ficam fora do Git, na pasta `IMGS Play Remote Together/` do `.gitignore`. Para trocar o ícone, gere de novo com `npm run tauri icon src-tauri/icons/source/app-icon.png` (veja o passo do Android em [mobile.md](mobile.md)).
+
 ## Classes utilitárias (`base.css`)
 
 `.panel` e `.panel__inner` (cartão com borda fina), `.label` (rótulo em caixa alta), `.btn` e `.btn--ghost` (botões).

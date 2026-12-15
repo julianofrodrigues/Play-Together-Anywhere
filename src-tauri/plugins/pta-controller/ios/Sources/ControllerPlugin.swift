@@ -1,4 +1,5 @@
 import GameController
+import ReplayKit
 import Tauri
 import UIKit
 import WebKit
@@ -21,6 +22,13 @@ struct StartArgs: Decodable {
 
 struct ToggleArgs: Decodable {
   var on: Bool?
+}
+
+struct CaptureArgs: Decodable {
+  var on: Bool?
+  /// Endereço do canal local (`capture_endpoint` do Rust).
+  var port: Int?
+  var token: String?
 }
 
 /// Plugin nativo do controle no iOS (v0.5.2).
@@ -105,6 +113,56 @@ class ControllerPlugin: Plugin {
     }
     invoke.resolve()
   }
+
+  // MARK: (v0.5.5) transmitir a tela (ReplayKit)
+
+  /// Abre o seletor de transmissão do sistema ("Iniciar transmissão"), já com a extensão do app
+  /// escolhida. A captura de tela e do som do app roda na **Broadcast Upload Extension**
+  /// (`src-tauri/ios-broadcast-extension`), outro processo: ela codifica em H.264 (VideoToolbox) e
+  /// entrega os quadros a este app por um soquete em 127.0.0.1. Porta e token (aleatórios, gerados
+  /// pelo Rust em `stream/ingest.rs`) vão para a extensão pelo App Group.
+  ///
+  /// O iOS não deixa o app começar sozinho nem parar a transmissão por código: o usuário toca em
+  /// "Iniciar transmissão" (e para pela barra vermelha). Parar do lado do app só encerra o envio,
+  /// que a extensão percebe pelo controle do Rust.
+  @objc public func capture(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(CaptureArgs.self)
+    guard args.on ?? false else {
+      invoke.resolve()
+      return
+    }
+    guard let port = args.port, let token = args.token, !token.isEmpty else {
+      invoke.reject("Faltam a porta e o token do canal local de captura.")
+      return
+    }
+    guard let defaults = UserDefaults(suiteName: ControllerPlugin.appGroup) else {
+      invoke.reject("O App Group \(ControllerPlugin.appGroup) não está configurado no projeto do Xcode.")
+      return
+    }
+    defaults.set(port, forKey: "pta.ingest.port")
+    defaults.set(token, forKey: "pta.ingest.token")
+    defaults.synchronize()
+    DispatchQueue.main.async {
+      let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+      picker.preferredExtension = ControllerPlugin.extensionBundleId
+      picker.showsMicrophoneButton = false
+      // O seletor só abre por um toque no botão interno dele.
+      for case let button as UIButton in picker.subviews { button.sendActions(for: .allTouchEvents) }
+      invoke.resolve(["presented": true])
+    }
+  }
+
+  /// O iOS não oferece nenhuma API para um app tocar a tela (nem a própria, nem a de outro app).
+  @objc public func touch(_ invoke: Invoke) {
+    invoke.reject("O iOS não permite que o app execute toques na tela.")
+  }
+
+  @objc public func access(_ invoke: Invoke) {
+    invoke.resolve(["supported": false, "enabled": false, "capturing": false])
+  }
+
+  static let appGroup = "group.org.playtogetheranywhere.app"
+  static let extensionBundleId = "org.playtogetheranywhere.app.broadcast"
 
   // MARK: manetes
 

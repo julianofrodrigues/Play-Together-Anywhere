@@ -1,5 +1,4 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
     <!-- Foreground Service da sessão de controle (tela bloqueada). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Android 14+: tipo "connectedDevice" (manete Bluetooth/USB). Exige também uma permissão de
@@ -11,11 +10,35 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Android 13+: mostrar a notificação persistente "Controle Ativo". -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- (v0.5.5) Transmitir a tela: Foreground Service do tipo "mediaProjection" (Android 14+ exige
+         a permissão específica) e o som interno (AudioPlaybackCapture usa RECORD_AUDIO, pedida só
+         na hora de transmitir com som). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application>
         <service
             android:name="app.tauri.ptacontroller.PadSessionService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+        <!-- (v0.5.5) Captura de tela e som interno (MediaProjection + MediaCodec). -->
+        <service
+            android:name="app.tauri.ptacontroller.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <!-- (v0.5.5) Executor de toques (só gestos; veja res/xml/pta_touch_service.xml). O sistema
+             exige a permissão BIND_ACCESSIBILITY_SERVICE: só ele consegue ligar este serviço. -->
+        <service
+            android:name="app.tauri.ptacontroller.TouchInjectorService"
+            android:exported="true"
+            android:label="Play Together Anywhere (toques)"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/pta_touch_service" />
+        </service>
     </application>
 </manifest>

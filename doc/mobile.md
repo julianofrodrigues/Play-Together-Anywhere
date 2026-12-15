@@ -1,5 +1,7 @@
 # Mobile (Android e iOS): v0.5.1-mobile-base
 
+> **v0.5.5:** o celular também transmite a tela e o som, o mouse do PC toca a tela e outros celulares jogam pelo Hub. Tudo isso está em [mobile-host.md](mobile-host.md). Este arquivo descreve a base (v0.5.1).
+
 O app do celular é **o mesmo app do Desktop**: o mesmo backend Rust (`src-tauri/src`), os mesmos componentes Vue, composables, design tokens (Modo Escuro e Modo Claro) e a mesma lógica de rede e sessão. Não há um segundo código de interface. As diferenças são poucas e ficam isoladas:
 
 | Peça | Arquivo | Desktop | Celular |
@@ -28,7 +30,9 @@ O app do celular é **o mesmo app do Desktop**: o mesmo backend Rust (`src-tauri
 | Modo Escuro / Modo Claro | ✅ | ✅ | Mesmos tokens e mesma chave `pta:theme` |
 | Assistir a uma transmissão | ✅ | ✅ | O player é a WebView do sistema. (v0.5.3) No celular abre o **Remote Play** (`RemotePlayView.vue`), veja [remote-play.md](remote-play.md) |
 | Jogar a transmissão pelo toque ou por manete do celular | ➖ | ✅ | (v0.5.3) Controle virtual com opacidade ajustável, ou manete Bluetooth/USB; menu rápido com perfis de bitrate/latência |
-| Transmitir a tela | ✅ (Windows) | ❌ | Captura e codificador são do Windows (`stream/*_win.rs`), como já era em Linux/macOS |
+| Transmitir a tela | ✅ (Windows) | ✅ (v0.5.5) | No celular a captura é nativa (Android `MediaProjection` + `MediaCodec`; iOS `ReplayKit`) e entra pelo `stream/ingest.rs`. Veja [mobile-host.md](mobile-host.md) |
+| Mouse do PC tocando a tela do celular | ➖ | ✅ Android (v0.5.5) | Serviço de Acessibilidade que só executa gestos; o iOS não permite |
+| Hub de controles (outros celulares como P2 a P4) | ✅ (ViGEmBus) | ✅ (v0.5.5) | No celular os botões viram toques na tela do Host (`pad_touch.rs`) ou seguem para o PC |
 | Controles virtuais no sistema (ViGEmBus) | ✅ (Windows) | ❌ | O celular usa o backend simulado (`MockBackend`), como Linux/macOS. Os jogos rodam no PC |
 
 ## Cofre seguro da identidade
@@ -63,8 +67,23 @@ Pré-requisitos: [guia do Tauri](https://v2.tauri.app/start/prerequisites/#confi
 rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
 npm run tauri android init        # cria src-tauri/gen/android (uma vez)
 npm run tauri android dev         # roda no emulador ou no celular ligado por USB
-npm run tauri android build --apk # gera o APK
+npm run tauri android build -- --apk          # APK de release (sem assinatura)
+npm run tauri android build -- --apk --debug  # APK de teste, já assinado com a chave de debug
 ```
+
+O `--` é necessário: sem ele o npm não repassa o `--apk` para o Tauri. No PowerShell com scripts bloqueados, use `npm.cmd`.
+
+Onde os arquivos saem (`src-tauri/gen/android/app/build/outputs/`, fora do Git):
+
+| Comando | Arquivo |
+| --- | --- |
+| `android build -- --apk` | `apk/universal/release/app-universal-release-unsigned.apk` |
+| `android build -- --apk --debug` | `apk/universal/debug/app-universal-debug.apk` |
+| `android build -- --aab` (Google Play) | `bundle/universalRelease/app-universal-release.aab` |
+
+O projeto não tem chave de assinatura configurada (`build.gradle.kts` sem `signingConfig`), então o APK de release sai **sem assinatura** e o Android não o instala. Para testar no celular, use o de debug. Para distribuir, assine o de release com o `apksigner` do Android SDK e a sua chave (`.jks`/`.keystore`, que o `.gitignore` já mantém fora do repositório).
+
+**Ícone do app:** os `mipmap-*/ic_launcher*.png` de `src-tauri/gen/android/app/src/main/res/` e os ícones do iOS em `src-tauri/icons/ios/` vêm de `npm run tauri icon src-tauri/icons/source/app-icon.png`. Depois de rodar esse comando, apague `mipmap-anydpi-v26/` e `values/ic_launcher_background.xml` que ele cria no Android: com eles, o Android desenha o ícone adaptativo com fundo branco por cima do PNG.
 
 Depois do `android init`, adicione ao `src-tauri/gen/android/app/src/main/AndroidManifest.xml` as permissões que a descoberta na LAN usa (o broadcast UDP da porta 47810):
 
@@ -84,6 +103,8 @@ npm run tauri ios init
 npm run tauri ios dev
 npm run tauri ios build
 ```
+
+O `.ipa` sai em `src-tauri/gen/apple/build/arm64/` (fora do Git). Assinar e instalar exige uma conta de desenvolvedor Apple configurada no Xcode.
 
 `src-tauri/Info.ios.plist` já traz os textos de permissão da câmera e da rede local. Para a descoberta por broadcast UDP no iOS, a Apple exige o entitlement `com.apple.developer.networking.multicast`, que precisa ser pedido à Apple. Sem ele, a conexão pela Internet (WebRTC) continua funcionando.
 

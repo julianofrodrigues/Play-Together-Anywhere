@@ -16,6 +16,7 @@
 //! `"bps":null` para tirar o limite). Versões antigas ignoram texto nesse canal,
 //! então PCs e celulares de versões diferentes continuam se entendendo.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,8 @@ use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
+use webrtc::data_channel::data_channel_state::RTCDataChannelState;
+use webrtc::data_channel::RTCDataChannel;
 use webrtc::ice::mdns::MulticastDnsMode;
 use webrtc::interceptor::registry::Registry;
 use webrtc::peer_connection::configuration::RTCConfiguration;
@@ -44,6 +47,7 @@ use crate::controllers::{Credential, Hub, JoinRequest, LinkKind, ServerMsg};
 use crate::gamepad::PadKind;
 use crate::protocol::PACKET_LEN;
 use crate::rtc::NetConfig;
+use super::touch::PointerEvent;
 
 pub const INPUT_LABEL: &str = "input";
 /// Manetes ligadas ao aparelho de quem assiste: números 0 a 3 no canal "input".
@@ -61,7 +65,7 @@ pub const MAX_CONTROL_LEN: usize = 256;
 pub const MIN_VIEWER_WIDTH: u32 = 640;
 pub const MAX_VIEWER_WIDTH: u32 = 7680;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ViewerEvent {
     /// A imagem começou a chegar ao amigo.
     Connected,
@@ -77,6 +81,9 @@ pub enum ViewerEvent {
     /// (v0.5.4) Limite automático pela perda relatada pelo receptor (RTCP). `None` = a rede
     /// aguenta a taxa da rota.
     Congestion(Option<u32>),
+    /// (v0.5.5) O mouse de quem assiste tocou na tela transmitida (`touch.rs`). Ainda não foi
+    /// autorizado: `StreamService` confere a permissão do dono do celular e a fonte da transmissão.
+    Pointer(PointerEvent),
 }
 
 /// Pedidos em texto (JSON) de quem assiste, no canal "input".
@@ -85,7 +92,17 @@ pub enum ViewerEvent {
 enum Control {
     MaxBitrate { bps: Option<u32> },
     MaxWidth { px: Option<u32> },
+    Pointer(PointerEvent),
 }
+
+/// (v0.5.5) Mensagem de texto de quem transmite para quem assiste, no mesmo canal "input":
+/// o que este aparelho aceita. Reenviada a cada `CAPS_INTERVAL`, porque o canal não retransmite.
+/// `{"type":"caps","touch":true}`: o mouse pode tocar na tela (o dono do celular permitiu).
+pub fn caps_message(touch: bool) -> String {
+    format!(r#"{{"type":"caps","touch":{touch}}}"#)
+}
+
+pub const CAPS_INTERVAL: Duration = Duration::from_secs(2);
 
 /// (v0.5.3) Lê um pedido de quem assiste. Texto grande demais, JSON inválido ou pedido
 /// desconhecido devolve `None` (é ignorado, como os pacotes de manete fora do formato).
@@ -99,6 +116,7 @@ pub fn parse_control(data: &[u8]) -> Option<ViewerEvent> {
         Control::MaxWidth { px } => {
             Some(ViewerEvent::MaxWidth(px.filter(|&p| p > 0).map(|p| p.clamp(MIN_VIEWER_WIDTH, MAX_VIEWER_WIDTH))))
         }
+        Control::Pointer(p) => Some(ViewerEvent::Pointer(p)),
     }
 }
 
@@ -243,6 +261,9 @@ pub struct ViewerConn {
     pc: Arc<RTCPeerConnection>,
     pub offer: String,
     inputs: Arc<InputRouter>,
+    dc: Arc<RTCDataChannel>,
+    /// (v0.5.5) Valor atual de "o mouse pode tocar na tela" (veja `caps_message`).
+    touch: Arc<AtomicBool>,
 }
 
 impl ViewerConn {
@@ -301,6 +322,33 @@ impl ViewerConn {
             )
             .await
             .map_err(rtc_err)?;
+        // (v0.5.5) O que este aparelho aceita (hoje: mouse tocando a tela). Mandado ao abrir o canal
+        // e a cada `CAPS_INTERVAL`, porque o canal não retransmite e a permissão pode mudar.
+        let touch = Arc::new(AtomicBool::new(false));
+        {
+            let (dc, touch) = (dc.clone(), touch.clone());
+            dc.clone().on_open(Box::new(move || {
+                let (dc, touch) = (dc.clone(), touch.clone());
+                Box::pin(async move {
+                    let _ = dc.send_text(caps_message(touch.load(Ordering::Relaxed))).await;
+                })
+            }));
+        }
+        {
+            let (dc, touch, pc) = (dc.clone(), touch.clone(), Arc::downgrade(&pc));
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(CAPS_INTERVAL).await;
+                    let Some(pc) = pc.upgrade() else { break };
+                    if matches!(pc.connection_state(), RTCPeerConnectionState::Closed | RTCPeerConnectionState::Failed) {
+                        break;
+                    }
+                    if dc.ready_state() == RTCDataChannelState::Open {
+                        let _ = dc.send_text(caps_message(touch.load(Ordering::Relaxed))).await;
+                    }
+                }
+            });
+        }
         let router = inputs.clone();
         let control = on_event.clone();
         dc.on_message(Box::new(move |m: DataChannelMessage| {
@@ -333,7 +381,14 @@ impl ViewerConn {
         pc.set_local_description(offer).await.map_err(rtc_err)?;
         let _ = tokio::time::timeout(GATHER_TIMEOUT, gathered.recv()).await;
         let offer = pc.local_description().await.map(|d| d.sdp).ok_or("Falha ao preparar a transmissão.")?;
-        Ok(Self { pc, offer, inputs })
+        Ok(Self { pc, offer, inputs, dc, touch })
+    }
+
+    /// (v0.5.5) Diz a quem assiste se o mouse pode tocar na tela (o dono do celular decide).
+    pub async fn set_touch(&self, on: bool) {
+        if self.touch.swap(on, Ordering::Relaxed) != on && self.dc.ready_state() == RTCDataChannelState::Open {
+            let _ = self.dc.send_text(caps_message(on)).await;
+        }
     }
 
     pub async fn accept_answer(&self, sdp: &str) -> Result<(), String> {
@@ -455,6 +510,35 @@ mod tests {
         assert_eq!(parse_control(br#"{"type":"maxWidth","px":-1}"#), None);
         // Um amigo não consegue disparar o controle automático de congestionamento por texto.
         assert_eq!(parse_control(br#"{"type":"congestion","bps":1}"#), None);
+    }
+
+    /// (v0.5.5) Mouse do PC tocando a tela do celular: o formato do player vira um evento.
+    #[test]
+    fn pointer_messages_are_parsed_and_malformed_ones_ignored() {
+        use super::super::touch::PointerAction;
+        let down = parse_control(br#"{"type":"pointer","id":1,"action":"down","x":0.25,"y":0.75,"pressure":0.5}"#);
+        assert_eq!(
+            down,
+            Some(ViewerEvent::Pointer(PointerEvent { id: 1, action: PointerAction::Down, x: 0.25, y: 0.75, pressure: 0.5, dx: 0.0, dy: 0.0 }))
+        );
+        assert!(matches!(
+            parse_control(br#"{"type":"pointer","action":"scroll","x":0.5,"y":0.5,"dy":-0.2}"#),
+            Some(ViewerEvent::Pointer(PointerEvent { action: PointerAction::Scroll, .. }))
+        ));
+        assert_eq!(parse_control(br#"{"type":"pointer","action":"tap","x":0.5,"y":0.5}"#), None, "ação desconhecida");
+        assert_eq!(parse_control(br#"{"type":"pointer","action":"down","x":"a","y":0.5}"#), None);
+        assert_eq!(parse_control(br#"{"type":"pointer","action":"down","y":0.5}"#), None, "falta o x");
+        assert_eq!(parse_control(br#"{"type":"pointer","id":300,"action":"down","x":0,"y":0}"#), None, "id fora de u8");
+    }
+
+    /// (v0.5.5) O aviso "o mouse pode tocar" é JSON válido e curto.
+    #[test]
+    fn caps_message_is_valid_json() {
+        for on in [true, false] {
+            let v: serde_json::Value = serde_json::from_str(&caps_message(on)).unwrap();
+            assert_eq!(v["type"], "caps");
+            assert_eq!(v["touch"], on);
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod gamepad;
 mod identity;
 mod invite;
 mod native_pad;
+mod pad_touch;
 mod peers;
 mod protocol;
 mod rtc;
@@ -66,6 +67,50 @@ fn connect_native_pad(app: tauri::AppHandle, friend: Arc<FriendClient>) {
     });
 }
 
+/// (v0.5.5) Executor de toques do celular: converte os toques validados do app para o plugin
+/// nativo (Android: `TouchInjectorService`). Serve ao mouse do PC e aos controles do Hub.
+#[cfg(mobile)]
+fn mobile_touch_sink() -> stream::TouchSink {
+    use stream::touch::TouchAction;
+    use tauri_plugin_pta_controller::{inject_touch, TouchPoint};
+    Arc::new(|cmds| {
+        let points = cmds
+            .iter()
+            .map(|c| TouchPoint {
+                id: c.id,
+                action: match c.action {
+                    TouchAction::Down => 0,
+                    TouchAction::Move => 1,
+                    TouchAction::Up => 2,
+                    TouchAction::Cancel => 3,
+                },
+                x: c.x,
+                y: c.y,
+                pressure: c.pressure,
+            })
+            .collect();
+        inject_touch(points);
+    })
+}
+
+/// (v0.5.5) Liga a captura nativa de tela e áudio do celular às trilhas WebRTC (`stream/ingest.rs`).
+#[cfg(mobile)]
+fn connect_media_sink() {
+    use stream::ingest;
+    use tauri_plugin_pta_controller::{set_media_sink, MediaSink};
+    set_media_sink(MediaSink {
+        video: Arc::new(|data, pts_us, key| {
+            ingest::video(data, pts_us, key);
+        }),
+        audio: Arc::new(|pcm| {
+            ingest::audio_pcm(pcm);
+        }),
+        info: Arc::new(ingest::info),
+        failed: Arc::new(ingest::failed),
+        control: Arc::new(|| ingest::pack_control(ingest::control())),
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hub = Arc::new(Hub::new(gamepad::default_backend()));
@@ -119,6 +164,28 @@ pub fn run() {
                 eprintln!("descoberta na LAN indisponível: {e}");
             }
 
+            // (v0.5.5) Hub Multi-Controles: no celular, os botões dos outros jogadores viram toques
+            // e o mouse do PC pode tocar a tela transmitida. No Desktop o serviço existe, mas sem
+            // executor de toques ele fica indisponível (`HubMobileStatus::available`).
+            let hub_mobile = pad_touch::HubMobile::new(hub.clone(), pad_touch::load_map(&dir.join("pad-touch.json")));
+            #[cfg(mobile)]
+            {
+                connect_media_sink();
+                let sink = mobile_touch_sink();
+                stream.set_touch_sink(sink.clone());
+                hub_mobile.attach(sink);
+                // Solta dedos esquecidos (um "levantar" perdido no canal sem retransmissão).
+                let ticker = stream.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+                    loop {
+                        tick.tick().await;
+                        ticker.touch_tick();
+                    }
+                });
+            }
+            app.manage(hub_mobile);
+
             let friend = FriendClient::new(identity.clone(), trust, Some(net_path));
             friend.set_stream(stream.clone());
             #[cfg(mobile)]
@@ -168,6 +235,12 @@ pub fn run() {
             stream::stream_viewer_rejoin,
             stream::stream_viewer_dismiss,
             stream::stream_clear_notice,
+            stream::stream_touch_control,
+            stream::stream_profile,
+            stream::touch_diag,
+            stream::ingest::capture_endpoint,
+            pad_touch::hub_mobile_status,
+            pad_touch::hub_mobile_set,
             native_pad::native_pad_forward,
             native_pad::native_pad_layout,
         ])

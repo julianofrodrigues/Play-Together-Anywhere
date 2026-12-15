@@ -15,6 +15,7 @@ import {
 import { streamRetry, streamViewerActive } from "../composables/useStream";
 import { PadSlots } from "../composables/padSlots";
 import { useRelay } from "../composables/useRelay";
+import { MousePointer, normalize, parseCaps } from "../composables/pointerMap";
 
 /**
  * `minimized`: o player fica escondido, mas a conexão continua aberta (Esc).
@@ -43,6 +44,23 @@ const metrics = ref<StreamMetrics | null>(null);
 const pads = ref(0);
 const needsClick = ref(false);
 const controlsVisible = ref(true);
+/**
+ * (v0.5.5) O celular que transmite permitiu que o mouse toque a tela dele (aviso `caps` no canal
+ * "input", reenviado a cada 2 s). `touchOn` é a escolha de quem assiste de usar o mouse assim.
+ */
+const touchAllowed = ref(false);
+const touchOn = ref(false);
+const touchLayer = ref<HTMLElement | null>(null);
+let lastCapsAt = 0;
+/** Sem aviso por este tempo (celular fechou, perdeu a permissão ou a rede), o mouse é desligado. */
+const CAPS_TIMEOUT_MS = 6500;
+/** (v0.5.5) Cliques enviados ao celular (mostrado no canto, para saber se o PC está mandando). */
+const clicksSent = ref(0);
+const mouse = new MousePointer((text) => {
+  if (input?.readyState !== "open") return;
+  input.send(text);
+  if (text.includes('"down"')) clicksSent.value++;
+});
 
 let pc: RTCPeerConnection | null = null;
 let input: RTCDataChannel | null = null;
@@ -68,6 +86,63 @@ const relayed = ref(0);
 
 function errorMessage(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : "Erro desconhecido.";
+}
+
+/** (v0.5.5) Liga/desliga o controle pelo mouse. Perder a permissão solta o dedo e desliga. */
+function setTouchAllowed(on: boolean): void {
+  if (touchAllowed.value === on) return;
+  touchAllowed.value = on;
+  // O dono do celular liberou: o mouse já começa tocando a tela (o botão na barra desliga).
+  // Antes dependia de achar o botão na barra, que some sozinha depois de 2,5 s.
+  if (on) touchOn.value = true;
+  if (!on) {
+    mouse.cancel();
+    touchOn.value = false;
+  }
+}
+
+function toggleTouch(): void {
+  if (!touchAllowed.value) return;
+  touchOn.value = !touchOn.value;
+  if (!touchOn.value) mouse.cancel();
+}
+
+/** Posição do mouse sobre a imagem (0 a 1), sem as faixas pretas. `hold` limita ao borde ao arrastar para fora. */
+function toNorm(e: MouseEvent, hold = false): { x: number; y: number } | null {
+  const v = video.value;
+  const layer = touchLayer.value;
+  if (!v || !layer) return null;
+  return normalize(e.clientX, e.clientY, layer.getBoundingClientRect(), v.videoWidth, v.videoHeight, hold);
+}
+
+function onTouchDown(e: PointerEvent): void {
+  if (e.button !== 0) return; // só o botão esquerdo é o dedo
+  const p = toNorm(e);
+  if (!p) return; // clique numa faixa preta
+  e.preventDefault();
+  touchLayer.value?.setPointerCapture(e.pointerId);
+  // Mouse não tem pressão; caneta e tela touch do PC têm.
+  mouse.down(p, performance.now(), e.pointerType === "mouse" || e.pressure === 0 ? 1 : e.pressure);
+}
+
+function onTouchMove(e: PointerEvent): void {
+  if (!mouse.isDown) return;
+  const p = toNorm(e, true);
+  if (p) mouse.move(p, performance.now());
+}
+
+function onTouchUp(e: PointerEvent): void {
+  if (!mouse.isDown) return;
+  const p = toNorm(e, true);
+  if (p) mouse.up(p);
+  else mouse.cancel();
+}
+
+function onTouchWheel(e: WheelEvent): void {
+  const p = toNorm(e);
+  if (!p) return;
+  e.preventDefault();
+  mouse.wheel(p, e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY);
 }
 
 function toggleMetrics(): void {
@@ -104,6 +179,8 @@ function localPads(): Gamepad[] {
 
 /** Manda um pacote neutro para cada manete que estava ativa (solta botões e alavancas). */
 function releaseInputs(): void {
+  // (v0.5.5) Nenhum toque do mouse fica preso na tela do celular.
+  mouse.cancel();
   // (v0.5.4) Os celulares repassados voltam para este PC (controle virtual local).
   const relayRelease = relay.stop();
   relayed.value = 0;
@@ -119,6 +196,7 @@ function releaseInputs(): void {
 function sendInputs(): void {
   // Minimizado, as manetes não vão para o jogo (o personagem fica parado).
   if (!input || input.readyState !== "open" || props.minimized) return;
+  mouse.keepAlive(performance.now());
   const found = localPads();
   pads.value = found.length;
   const list = padSlots.assign(found);
@@ -139,6 +217,7 @@ function sendInputs(): void {
 }
 
 async function updateStats(): Promise<void> {
+  if (touchAllowed.value && performance.now() - lastCapsAt > CAPS_TIMEOUT_MS) setTouchAllowed(false);
   if (!pc) return;
   try {
     const report = await pc.getStats();
@@ -217,6 +296,12 @@ async function connect(): Promise<void> {
     if (e.channel.label === "input") {
       input = e.channel;
       input.binaryType = "arraybuffer";
+      input.onmessage = (m) => {
+        const caps = parseCaps(m.data);
+        if (!caps) return;
+        lastCapsAt = performance.now();
+        setTouchAllowed(caps.touch);
+      };
     }
   };
   conn.onconnectionstatechange = () => {
@@ -385,6 +470,25 @@ function fmt(v: number | null, unit = ""): string {
 
     <button v-if="needsClick" class="btn player__unmute" type="button" @click="play">🔊 Ativar som</button>
 
+    <!-- (v0.5.5) Sinal fixo de que o mouse está tocando a tela do celular (a barra some sozinha). -->
+    <span v-if="touchAllowed && touchOn" class="player__touchbadge" aria-hidden="true">🖱️ mouse na tela · {{ clicksSent }} cliques enviados</span>
+
+    <!-- (v0.5.5) Mouse como dedo na tela do celular transmitido: clique = toque, arrastar = deslizar,
+         roda = rolar. Cobre a imagem inteira; a barra de baixo fica por cima e continua clicável. -->
+    <div
+      v-if="touchAllowed && touchOn"
+      ref="touchLayer"
+      class="player__touch"
+      aria-label="Mouse controlando a tela do celular"
+      @pointerdown="onTouchDown"
+      @pointermove="onTouchMove"
+      @pointerup="onTouchUp"
+      @pointercancel="mouse.cancel()"
+      @lostpointercapture="mouse.cancel()"
+      @wheel="onTouchWheel"
+      @contextmenu.prevent
+    ></div>
+
     <div v-if="showMetrics" class="player__metrics" aria-label="Métricas da transmissão">
       <span>{{ fmt(metrics?.fps ?? null) }} FPS</span>
       <span title="Atraso estimado: rede + buffer + decodificação">{{ fmt(metrics?.latencyMs ?? null, " ms") }}</span>
@@ -399,6 +503,17 @@ function fmt(v: number | null, unit = ""): string {
         {{ incoming.peer }} · 🎮 {{ pads }} {{ pads === 1 ? "manete" : "manetes" }}
         <template v-if="relayed"> · 📱 {{ relayed }} {{ relayed === 1 ? "celular" : "celulares" }}</template>
       </span>
+      <!-- (v0.5.5) Só aparece quando o dono do celular liberou o mouse. -->
+      <button
+        v-if="touchAllowed"
+        class="btn btn--ghost"
+        type="button"
+        :aria-pressed="touchOn"
+        title="Usa o mouse como o dedo na tela do celular: clicar toca, arrastar desliza, a roda rola."
+        @click="toggleTouch"
+      >
+        🖱️ Mouse na tela {{ touchOn ? "(ligado)" : "" }}
+      </button>
       <button class="btn btn--ghost" type="button" :aria-pressed="showMetrics" @click="toggleMetrics">
         Métricas (F2)
       </button>
@@ -473,7 +588,34 @@ function fmt(v: number | null, unit = ""): string {
   color: rgba(255, 255, 255, 0.55);
 }
 
+.player__touchbadge {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: 3;
+  padding: 2px var(--space-2);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.player__touch {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  cursor: crosshair;
+  /* O navegador não pode rolar nem dar zoom por baixo: tudo vai para o celular. */
+  touch-action: none;
+  user-select: none;
+}
+
+.player--idle .player__touch {
+  cursor: crosshair;
+}
+
 .player__bar {
+  z-index: 2;
   position: absolute;
   right: var(--space-3);
   bottom: var(--space-3);
