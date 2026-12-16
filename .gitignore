@@ -89,6 +89,11 @@ node.*.txt
 # raiz foram apagadas na v0.5.3; isto evita que voltem ao repositório).
 cleanup-done.txt
 cleanup-*.ps1
+# (v0.5.8) Sobras de diagnóstico de sessões de desenvolvimento na raiz (lista de processos,
+# saídas de comandos). O procs.txt chegou a ser versionado na v0.5.5.
+procs.txt
+_*.txt
+_*.log
 
 # ---------------------------------------------------------------------------
 # Editor e sistema operacional

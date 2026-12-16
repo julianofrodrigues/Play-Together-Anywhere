@@ -702,18 +702,38 @@ impl StreamService {
             }
             // A transmissão continua para os outros amigos. Quem estava assistindo fica
             // marcado para ser convidado de novo quando reconectar ("away").
+            //
+            // (v0.5.8) Se o amigo já voltou por outra sessão antes de esta terminar (reconexão
+            // rápida: a sessão nova entra e só depois a antiga cai), o `register` da nova não
+            // achou ninguém em "away" e ele ficaria sem convite. Nesse caso o convite vai já
+            // para a sessão nova.
+            let key = link.peer.public_key.clone();
+            let newer = st.links.iter().find(|(_, l)| l.peer.public_key == key).map(|(&lid, _)| lid);
+            let mut reinvite = None;
             let viewer = st.broadcast.as_mut().and_then(|b| {
                 let v = b.viewers.remove(&id)?;
                 if v.phase != ViewerPhase::Left {
-                    b.away.insert(link.peer.public_key.clone());
+                    match newer {
+                        Some(lid) if !b.viewers.contains_key(&lid) => reinvite = Some((b.sid, lid)),
+                        Some(_) => {}
+                        None => {
+                            b.away.insert(key.clone());
+                        }
+                    }
                 }
                 // (v0.5.3) O limite de taxa dele deixa de valer.
                 b.apply_bitrate();
                 Some(v)
             });
-            viewer.and_then(|v| v.conn)
+            Some((viewer.and_then(|v| v.conn), reinvite))
         });
+        let Some((stale, reinvite)) = stale else { return };
         stop_later(stale.into_iter().collect());
+        if let (Some((sid, lid)), Some(me)) = (reinvite, self.me.upgrade()) {
+            tauri::async_runtime::spawn(async move {
+                let _ = me.invite_inner(sid, lid).await;
+            });
+        }
     }
 
     /// Texto recebido do par na sessão. Devolve `true` se era uma mensagem de transmissão.
@@ -1155,7 +1175,15 @@ impl StreamService {
                 return;
             }
             let key = link.peer.public_key.clone();
+            // (v0.5.8) A oferta pode chegar pela sessão nova do mesmo amigo antes de a antiga
+            // terminar (reconexão rápida). Isso não é "outro amigo": a sessão nova assume.
+            // Só a mesma chave pública (sessão autenticada) assume; sessão desconhecida nunca.
+            let same_friend = |cur: &Incoming| st.links.get(&cur.link_id).is_some_and(|l| l.peer.public_key == key);
             let (rejoin, offer) = match &st.incoming {
+                Some(cur) if cur.link_id != link_id && same_friend(cur) && cur.sid == sid => {
+                    // Estava assistindo (ou pediu para voltar): o player reabre sozinho.
+                    (cur.phase == WatchPhase::Watching || cur.rejoin_pending, cur.offer.wrapping_add(1))
+                }
                 // Outro amigo está transmitindo para você agora: recusa.
                 Some(cur) if cur.link_id != link_id && cur.phase != WatchPhase::Left => {
                     refuse = Some((link.tx.clone(), "O amigo já está assistindo outra transmissão."));

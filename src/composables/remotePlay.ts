@@ -9,7 +9,7 @@
  * - Gesto de abrir o menu pela borda da tela e o nível do indicador de latência.
  */
 
-export type ProfileId = "competitive" | "balanced" | "saver";
+export type ProfileId = "competitive" | "light" | "balanced" | "saver";
 
 export interface StreamProfile {
   id: ProfileId;
@@ -22,6 +22,11 @@ export interface StreamProfile {
   jitterMs: number;
   /** Limite de taxa de vídeo pedido ao PC, em bit/s. `null` = a taxa da rota (LAN ou Internet). */
   maxBitrate: number | null;
+  /**
+   * (v0.5.8) Largura máxima da imagem, em px, além do limite da tela. Ausente = só a tela manda.
+   * O PC reduz por fatores inteiros (metade, um terço), então 1280 vira 960 px numa tela 1920.
+   */
+  maxWidth?: number;
 }
 
 export const PROFILES: readonly StreamProfile[] = [
@@ -31,6 +36,15 @@ export const PROFILES: readonly StreamProfile[] = [
     hint: "Taxa máxima da rota e nenhum buffer extra. Melhor na mesma rede (Wi-Fi 5 GHz ou cabo no PC).",
     jitterMs: 0,
     maxBitrate: null,
+  },
+  {
+    // (v0.5.8) Tablets e celulares mais simples: o decodificador não dá conta de 1080p60.
+    id: "light",
+    label: "🐢 Aparelho leve",
+    hint: "Imagem de até 1280 px (720p ou menos) e 8 Mbit/s, sem buffer extra. Para quando o FPS fica baixo com a rede boa.",
+    jitterMs: 0,
+    maxBitrate: 8_000_000,
+    maxWidth: 1280,
   },
   {
     id: "balanced",
@@ -79,6 +93,13 @@ export function viewerMaxWidth(screenW: unknown, screenH: unknown, dpr: unknown)
   if (!sides.length) return null;
   const px = Math.round(Math.max(...sides) * ratio);
   return Math.min(MAX_VIEWER_WIDTH, Math.max(MIN_VIEWER_WIDTH, px));
+}
+
+/** (v0.5.8) A menor largura entre a da tela e a do perfil (`null` se nenhuma das duas existe). */
+export function profileMaxWidth(screenPx: number | null, profile: StreamProfile): number | null {
+  const cap = profile.maxWidth;
+  if (cap === undefined) return screenPx;
+  return screenPx === null ? cap : Math.min(screenPx, cap);
 }
 
 /** Pedido de largura máxima no canal "input" (lido por `parse_control` no PC). */

@@ -134,6 +134,22 @@ No teste em LAN (um PC transmitindo para um notebook e um tablet) o atraso estav
 
 O que continua igual: `jitterBufferTarget` 0 no perfil "Latência mínima", decodificação por hardware (H.264) e o canal `input` sem retransmissão.
 
+**Diagnóstico e perfil 🐢 Aparelho leve (v0.5.8).** O menu rápido (⋮ ou deslizar da borda direita) tem a seção **Diagnóstico**:
+
+| Linha | O que é | Se estiver ruim |
+| --- | --- | --- |
+| Chegando | Quadros por segundo que chegam pela rede (`framesReceived`) | Abaixo do FPS do PC: rede ou PC que transmite |
+| Decodificados | Quadros por segundo decodificados (`framesDecoded`) | Abaixo de "Chegando": o decodificador do aparelho não aguenta |
+| Na tela | Quadros por segundo exibidos (`framesPerSecond`) | Abaixo de "Decodificados": a tela descarta quadros |
+| Rede (ida e volta) | `currentRoundTripTime` do par ICE | Acima de 30 ms na LAN: Wi-Fi |
+| Buffer | Espera média no buffer de recepção | Acima de 40 ms: a rede está entregando em rajadas |
+| Decodificação | Tempo médio por quadro | Acima de 16 ms: não cabe em 60 FPS |
+| Perdidos (1 s) | Pacotes perdidos e quadros descartados no último segundo | Qualquer número acima de 0 com frequência |
+
+Embaixo, uma frase diz onde está o gargalo (`bottleneck` em `streamMetrics.ts`). Se for o decodificador, use o perfil **🐢 Aparelho leve**: imagem de até 1280 px (o PC reduz por fatores inteiros, então 1920 px vira 960 px), 8 Mbit/s e nenhum buffer extra.
+
+**Wi-Fi do tablet (v0.5.7).** Num teste da v0.5.6 o tablet voltou a mostrar ping alto e ~10 FPS ao assistir ao notebook. Quem só assiste não segurava trava de Wi-Fi (o modo controle e a captura de tela seguravam). Agora, enquanto o Remote Play está aberto, o `ControllerPlugin` (comando `immersive`) segura `WifiLock` de alto desempenho e, no Android 10+, de baixa latência, e solta ao sair. Não foi medido num aparelho; se continuar ruim, a causa pode ser a decodificação da WebView ou a rede, e o passo seguinte é olhar `chrome://webrtc-internals` pelo `chrome://inspect`. Detalhes em [historico.md](historico.md#v057-correção-do-apk-de-release-leitor-de-qr-code-fechava-o-app-e-wi-fi-sem-economia-ao-assistir).
+
 **Não medido nesta etapa:** o ganho real em FPS e ms depende de testar nos aparelhos (tablet, notebook, PC). O indicador do Remote Play e as métricas do PC (F2) mostram FPS, atraso e perda; o painel do PC mostra "rede: até N Mbit/s" quando a taxa automática está agindo.
 
 ## Celulares pela web no aparelho que assiste (v0.5.4)

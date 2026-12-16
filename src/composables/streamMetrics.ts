@@ -28,6 +28,21 @@ export interface StreamMetrics {
   decoder: string | null;
   /** (v0.5.3) Decodificação por hardware (`powerEfficientDecoder`); `null` se o navegador não informa. */
   hardwareDecoder: boolean | null;
+  /**
+   * (v0.5.8) Diagnóstico de onde o atraso e a perda de FPS acontecem, por intervalo (a última
+   * leitura). `null` na primeira leitura ou se o navegador não informa.
+   * - `receivedFps`: quadros que chegaram pela rede. Abaixo do FPS de quem transmite = rede ou PC.
+   * - `decodedFps`: quadros decodificados. Abaixo de `receivedFps` = o decodificador não aguenta.
+   * - `fps` (acima): quadros exibidos. Abaixo de `decodedFps` = a tela/composição não aguenta.
+   */
+  receivedFps: number | null;
+  decodedFps: number | null;
+  /** Quadros descartados pelo player no intervalo (chegaram tarde ou incompletos). */
+  droppedFrames: number;
+  /** Espera média no buffer de recepção, em ms. */
+  bufferMs: number | null;
+  /** Tempo médio de decodificação por quadro, em ms. */
+  decodeMs: number | null;
 }
 
 /** O que guardamos de uma leitura para calcular a próxima (médias por intervalo). */
@@ -37,6 +52,11 @@ export interface StatsCursor {
   decodeTime: number;
   framesDecoded: number;
   packetsLost: number;
+  /** (v0.5.8) Para as taxas por intervalo do diagnóstico. */
+  framesReceived: number;
+  framesDropped: number;
+  /** Instante da leitura, em ms (`timestamp` do inbound-rtp). 0 se ausente. */
+  at: number;
 }
 
 type Stat = Record<string, unknown> & { type: string; id: string };
@@ -97,6 +117,9 @@ export function readMetrics(stats: Iterable<Stat>, prev: StatsCursor | null): { 
     decodeTime: num(video?.totalDecodeTime) ?? 0,
     framesDecoded: num(video?.framesDecoded) ?? 0,
     packetsLost: num(video?.packetsLost) ?? 0,
+    framesReceived: num(video?.framesReceived) ?? 0,
+    framesDropped: num(video?.framesDropped) ?? 0,
+    at: num(video?.timestamp) ?? 0,
   };
 
   const rtt = num(pair?.currentRoundTripTime);
@@ -114,6 +137,12 @@ export function readMetrics(stats: Iterable<Stat>, prev: StatsCursor | null): { 
   const latencyMs =
     rttMs === null && bufferMs === null ? null : Math.round((rttMs ?? 0) / 2 + (bufferMs ?? 0) + (decodeMs ?? 0));
 
+  // (v0.5.8) Taxas por segundo do último intervalo, pelo relógio das próprias estatísticas.
+  const dt = prev && cursor.at > prev.at ? (cursor.at - prev.at) / 1000 : 0;
+  const rate = (now: number, before: number): number | null =>
+    dt > 0 && now >= before ? Math.round((now - before) / dt) : null;
+  const round1 = (v: number | null): number | null => (v === null ? null : Math.round(v * 10) / 10);
+
   const metrics: StreamMetrics = {
     fps: num(video?.framesPerSecond),
     rttMs: rttMs === null ? null : Math.round(rttMs),
@@ -125,8 +154,48 @@ export function readMetrics(stats: Iterable<Stat>, prev: StatsCursor | null): { 
     codec: codecName(video, byId),
     decoder: typeof video?.decoderImplementation === "string" && video.decoderImplementation ? video.decoderImplementation : null,
     hardwareDecoder: typeof video?.powerEfficientDecoder === "boolean" ? video.powerEfficientDecoder : null,
+    receivedFps: prev ? rate(cursor.framesReceived, prev.framesReceived) : null,
+    decodedFps: prev ? rate(cursor.framesDecoded, prev.framesDecoded) : null,
+    droppedFrames: prev ? Math.max(0, cursor.framesDropped - prev.framesDropped) : 0,
+    bufferMs: round1(bufferMs),
+    decodeMs: round1(decodeMs),
   };
   return { metrics, cursor };
+}
+
+/** (v0.5.8) Onde a imagem está perdendo tempo ou quadros, pela leitura atual. */
+export type Bottleneck = "decoder" | "display" | "network" | "ok" | "unknown";
+
+/**
+ * (v0.5.8) Diagnóstico simples para o menu do Remote Play. A ordem importa: um decodificador que
+ * não aguenta também enche o buffer, então ele é conferido antes da rede.
+ * - decoder: decodifica menos de 85% dos quadros que chegam, ou leva mais de 16 ms por quadro;
+ * - display: exibe menos de 85% dos quadros decodificados (ou descarta quadros);
+ * - network: perdeu pacotes, ida e volta acima de 30 ms ou buffer acima de 40 ms;
+ * - ok: nada disso. `unknown`: sem dados ainda.
+ */
+export function bottleneck(m: StreamMetrics | null): Bottleneck {
+  if (!m || m.receivedFps === null || m.decodedFps === null) return "unknown";
+  if (m.receivedFps > 0 && m.decodedFps < m.receivedFps * 0.85) return "decoder";
+  if (m.decodeMs !== null && m.decodeMs > 16) return "decoder";
+  if (m.droppedFrames > 0 || (m.fps !== null && m.decodedFps > 0 && m.fps < m.decodedFps * 0.85)) return "display";
+  if (m.lostPackets > 0 || (m.rttMs ?? 0) > 30 || (m.bufferMs ?? 0) > 40) return "network";
+  return "ok";
+}
+
+export function bottleneckText(b: Bottleneck): string {
+  switch (b) {
+    case "decoder":
+      return "O decodificador deste aparelho não está dando conta. Use o perfil 🐢 Aparelho leve (720p).";
+    case "display":
+      return "Os quadros chegam e são decodificados, mas a tela descarta alguns. Feche outros apps.";
+    case "network":
+      return "A rede está atrasando ou perdendo pacotes. Use Wi-Fi 5 GHz perto do roteador e o PC no cabo.";
+    case "ok":
+      return "Rede e decodificação em dia. Se o FPS estiver baixo, o limite está no PC que transmite.";
+    default:
+      return "Medindo…";
+  }
 }
 
 /**

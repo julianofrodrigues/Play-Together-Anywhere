@@ -1,6 +1,6 @@
 [package]
 name = "play-together-anywhere"
-version = "0.5.6"
+version = "0.5.8"
 description = "Play Together Anywhere"
 edition = "2021"
 rust-version = "1.77"

@@ -63,8 +63,13 @@ android {
         }
         getByName("release") {
             if (hasReleaseKey) signingConfig = signingConfigs.getByName("release")
+            // (v0.5.7) R8 desligado no release. O APK de release com R8 (v0.5.6) derrubava o app ao
+            // abrir o leitor de QR Code; o R8 nunca tinha sido testado em aparelho. O código Java/Kotlin
+            // é pequeno perto das bibliotecas nativas em Rust (que continuam com lto/opt-level/strip),
+            // então o custo em tamanho é baixo. As regras de `proguard-rules.pro` ficam prontas para
+            // religar (`enable = true`) depois de testar o release no aparelho.
             optimization {
-               enable = true
+               enable = false
             }
             proguardFiles(
                 *fileTree(".") {

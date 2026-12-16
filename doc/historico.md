@@ -1,5 +1,91 @@
 # Histórico
 
+## v0.5.8: voltar à sala com o controle da tela funcionando, diagnóstico do Remote Play e perfil para aparelho leve
+
+Versão `0.5.8` nos mesmos arquivos da 0.5.7. Muda o Rust (PC e app) e a interface do Remote Play. O protocolo não mudou: versões 0.5.x conversam com a 0.5.8, mas a correção do controle vale só com **o PC que transmite** na 0.5.8.
+
+### Relato
+
+Teste da 0.5.7 (app no tablet, PC na 0.5.6): os leitores de QR Code funcionaram e o Remote Play melhorou. Ao sair da sala e voltar, a imagem voltava, mas o **controle da tela** do tablet não mexia mais no jogo.
+
+### Causa (pelo código)
+
+O tablet que assiste e também é jogador da sala tem dois caminhos para o mesmo slot: a sessão da sala e o canal "input" da transmissão. O `InputRouter` (`stream/sender.rs`) guardava o **número da conexão** da sala no momento em que a transmissão abria. Ao sair e voltar (ou numa reconexão do Wi-Fi), a sala dá **uma conexão nova** ao mesmo aparelho (o `client_id` é o mesmo). Se a conexão antiga ficasse guardada, os toques iam para ela, e o `Hub` descarta em silêncio pacotes de conexões que não existem.
+
+Duas corridas de reconexão também deixavam o tablet sem o convite certo quando a sessão nova entrava **antes** de a antiga cair (o normal quando o Wi-Fi pisca, porque a antiga só cai depois):
+- **No PC que transmite** (`StreamService::unregister`): o `register` da sessão nova não achava ninguém em "away", e a antiga, ao cair, punha o amigo em "away" para sempre. Ele não era convidado de novo.
+- **No aparelho que assiste** (`StreamService::on_offer`): a oferta pela sessão nova era recusada como "o amigo já está assistindo outra transmissão", porque a transmissão aberta ainda apontava para a sessão antiga.
+
+Não foi reproduzido no aparelho; os testes automáticos reproduzem os dois primeiros casos (abaixo).
+
+### Correção
+
+- `controllers.rs`: `Hub::conn_of(client_id)` e `Hub::client_of(conn)`.
+- `stream/sender.rs` (`InputRouter`): guarda o `client_id` do aparelho na sala e procura a conexão atual a cada pacote. Fora da sala (saiu ou reconectando), a manete 1 ganha um slot provisório com o nome dele, como quem só assiste. Quando ele volta, o provisório sai (sem jogador fantasma).
+- `stream/mod.rs` (`unregister`): se o mesmo amigo já tem uma sessão nova, o convite vai direto para ela.
+- `stream/mod.rs` (`on_offer`): oferta da mesma transmissão pela sessão nova do mesmo amigo assume a transmissão aberta (e reabre o player se ele estava assistindo). Outro amigo continua sendo recusado.
+
+### Revisão antes de publicar
+
+- **Segredos:** nenhum nos arquivos versionados nem no histórico do Git (procurados: a senha da chave do Android, chaves privadas, tokens). `keystore.properties` e `*.jks` estão no `.gitignore` (o da raiz e o de `src-tauri/gen/android/`), e a chave fica em `%USERPROFILE%\.android-keys\`, fora do projeto.
+- **`.gitignore`:** passa a ignorar `procs.txt` e as sobras `_*.txt` / `_*.log` da raiz. O `procs.txt` (lista de processos de uma sessão de desenvolvimento) estava versionado desde a v0.5.5 e saiu do repositório (`git rm --cached`; o arquivo local continua).
+- **`on_offer` endurecido:** a oferta só assume a transmissão aberta se a sessão antiga ainda existir **e** tiver a mesma chave pública. Antes, uma sessão antiga já removida contava como "mesmo amigo".
+- README: tamanho real dos APKs (28,5 MB e 22,5 MB) e contagem de testes atualizados.
+- **`scripts/build-apk.ps1`:** escolhia os APKs pela hora do arquivo (criados a partir de 1 minuto antes do build). Quando o Gradle considerava um deles atualizado e não o refazia, ele ficava fora da pasta (aconteceu com o `arm64-v8a` ao gerar de novo). Agora escolhe pelas arquiteturas pedidas e para com erro se faltar alguma. APKs da 0.5.8 refeitos com o endurecimento do `on_offer` e copiados com `scripts\collect-apk.ps1` (assinatura conferida nos dois).
+
+### Latência e FPS: medir antes de mexer
+
+- **Diagnóstico no menu rápido do Remote Play** (`RemotePlayMenu.vue`, `streamMetrics.ts`): quadros que **chegam**, que são **decodificados** e que vão **para a tela** por segundo, ida e volta da rede, buffer, tempo de decodificação por quadro, pacotes e quadros perdidos, e uma frase dizendo onde está o gargalo (`bottleneck`): decodificador, tela, rede ou nada. Substitui o `chrome://webrtc-internals` para o primeiro diagnóstico.
+- **Perfil 🐢 Aparelho leve** (`remotePlay.ts`): imagem de até 1280 px, 8 Mbit/s, sem buffer extra. Para tablets cujo decodificador não aguenta 1080p60. O PC reduz por fatores inteiros, então uma tela de 1920 px vira 960 px.
+
+**O que ficou para depois dos números** (sem código nesta versão, porque cada um é grande e só vale se a medição apontar para ele):
+
+| Se o diagnóstico mostrar | Próximo passo |
+| --- | --- |
+| "Chegando" abaixo do FPS do PC, com rede boa | Limite no PC que transmite: conversão de cor na GPU (D3D11 Video Processor) em vez da CPU (`convert.rs`) |
+| Perda de pacotes em rajada ao entrar quadro-chave | Intra-refresh no codificador (sem quadros-chave grandes) |
+| "Decodificados" abaixo de "Chegando" mesmo no 🐢 Aparelho leve | Decodificador nativo no Android (`MediaCodec` + `SurfaceView`), fora da WebView |
+| Rede (ida e volta) acima de 30 ms na LAN | Wi-Fi: 5 GHz, perto do roteador, PC no cabo |
+
+## v0.5.7: correção do APK de release (leitor de QR Code fechava o app) e Wi-Fi sem economia ao assistir
+
+Versão `0.5.7` nos mesmos arquivos da 0.5.6. Nenhuma mudança no protocolo, no Rust nem na interface: só o empacotamento do APK de release e uma trava de Wi-Fi no plugin nativo. Versões 0.5.x conversam com a 0.5.7.
+
+### Relato (teste da v0.5.6 num tablet de 32 bits, `armeabi-v7a`)
+
+- Todos os leitores de QR Code derrubavam o app: **Modo controle → escanear** e **Entrar na sala → ler QR Code do convite**.
+- Assistir à transmissão do notebook no tablet: ping muito alto e ~10 FPS. Tablet transmitindo para o PC: bom.
+- O PC (Desktop) funcionou.
+
+### Diagnóstico
+
+Sem aparelho ligado ao PC (`adb devices` vazio), não houve `logcat`. A análise é pelo código e pelo histórico. Isto é o que se sabe e o que é hipótese:
+
+| Fato | Origem |
+| --- | --- |
+| Até a v0.5.5 os testes no celular usaram o APK de **depuração** (~1 GB). A v0.5.6 foi a primeira a gerar o APK de **release** (`scripts/build-apk.ps1`). | [mobile.md](mobile.md), [testes.md](testes.md) |
+| O release liga o **R8** (`optimization { enable = true }` em `gen/android/app/build.gradle.kts`): renomeia e remove classes que nenhum código chama direto. O `proguard-rules.pro` do app estava só com comentários, e o `consumer-rules.pro` do plugin mantinha só `PadBridge` e `ControllerPlugin`. | arquivos do projeto |
+| Os plugins do Tauri são carregados **por reflexão** (o Rust passa o nome da classe), os argumentos dos comandos são lidos por **Jackson** (campos e genéricos, precisam do atributo `Signature`) e a ponte com o Rust é **JNI** por nome. É o tipo de código que o R8 quebra sem regras. `ScreenBridge` (captura de tela) não estava nas regras. | `tauri-plugin-barcode-scanner` 2.5.3, `ScreenBridge.kt` |
+| A etapa final do R8 nunca tinha terminado numa máquina de teste antes ([testes.md](testes.md)): o release nunca tinha sido aberto num aparelho antes desta rodada. | [testes.md](testes.md) |
+| Os dois leitores de QR Code usam o mesmo plugin (`@tauri-apps/plugin-barcode-scanner`); os dois falharem juntos aponta para uma causa comum no plugin, e não para cada tela. | `useInviteIntake.ts`, `usePadLink.ts` |
+
+**Hipótese principal (não confirmada por `logcat`):** o R8 do release quebrou o plugin do leitor de QR Code. Não é problema dos 32 bits: o mesmo código nativo roda nas duas arquiteturas e o desktop e a transmissão tablet → PC (que usa só Rust) funcionam.
+
+**FPS e ping ao assistir:** o player no celular é a WebView (decodificação H.264 do sistema); o Rust só faz a sinalização. Nada no código de recepção mudou entre a v0.5.5 e a v0.5.6. O que existe de diferente é que **quem só assiste não segura nenhuma trava de Wi-Fi**: o `PadSessionService` (modo controle) e o `ScreenCaptureService` (transmitir) seguram, o Remote Play não. Com a tela ligada o Android 10+ costuma poupar menos, mas em tablets o rádio ainda entra em economia entre os beacons do roteador, e o vídeo chega em rajadas (ping alto, poucos quadros por segundo). **Também não medido:** o ganho depende do aparelho. A v0.5.4 já tinha corrigido a parte do PC (quadros-chave, VBV, conversão), e essa correção tampouco foi medida em aparelhos ([remote-play.md](remote-play.md#latência-e-fps-v054)).
+
+### Correção
+
+- `gen/android/app/build.gradle.kts`: **R8 desligado no release** (`enable = false`). O código Java/Kotlin do app é pequeno perto das bibliotecas nativas, que seguem otimizadas pelo Cargo (`lto`, `opt-level`, `strip`). O custo é o tamanho do APK (números em [mobile.md](mobile.md#apk-de-release-leve-e-assinado-v056)). É a escolha segura: um release que funciona vale mais que alguns MB.
+- `gen/android/app/proguard-rules.pro`: regras prontas para religar o R8 depois (mantém `app.tauri.**`, os pacotes dos plugins, Jackson, os atributos `Signature`/anotações e todo método `native`).
+- `plugins/pta-controller/android/consumer-rules.pro`: mantém o pacote `app.tauri.ptacontroller.**` inteiro (antes só `PadBridge` e `ControllerPlugin`; `ScreenBridge` ficava de fora).
+- `ControllerPlugin.kt` (`setStreamWifi`, ligado ao comando `immersive` do Remote Play): enquanto o Remote Play está aberto, segura `WifiLock` de alto desempenho e, no Android 10+, de baixa latência. Solta ao sair, ao encerrar a sessão e ao destruir a atividade (`stopSession` → `applyImmersive(false)`). Sem permissão nova (`WAKE_LOCK` e `ACCESS_WIFI_STATE` já estavam no manifesto).
+
+### O que falta confirmar num aparelho
+
+- Abrir **Modo controle → escanear** e **ler QR Code do convite** no APK `armeabi-v7a` e no `arm64-v8a`.
+- Assistir ao PC pelo Remote Play e comparar FPS e latência com a v0.5.6. Se o ping alto continuar, o próximo passo é capturar `adb logcat` e o `chrome://webrtc-internals` da WebView (`chrome://inspect`) com o APK de depuração: a causa pode ser a rede ou a decodificação, e não dá para decidir só pelo código.
+- Se o leitor de QR Code ainda fechar o app: `adb logcat -b crash` mostra a exceção.
+
 ## v0.5.6: modo controle direto, mouse estável no tablet, APK leve e ícone no Windows
 
 Versão `0.5.6` em `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json` e no plugin `pta-controller`. Nenhum comportamento antigo mudou: a sala de um amigo, a página do controle no navegador, o Remote Play e o protocolo continuam iguais. Versões 0.5.x conversam com a 0.5.6.

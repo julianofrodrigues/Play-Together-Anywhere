@@ -22,6 +22,36 @@ cd src-tauri
 cargo test stream::tests::end_to_end -- --ignored --nocapture
 ```
 
+## v0.5.8 (voltar à sala, diagnóstico do Remote Play)
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test --lib` (Windows) | 214 testes: **213 passaram**, 1 ignorado (ponta a ponta), 0 falharam. Rodado de novo depois do endurecimento do `on_offer` |
+| `node --test tests/stream-metrics.test.mjs tests/remote-play.test.mjs` | 14 de 14 |
+| `vue-tsc --noEmit` | Sem erros |
+| APKs de release (`scripts\build-apk.ps1`) | `arm64-v8a` 28,5 MB e `armeabi-v7a` 22,5 MB, assinados. Testados no tablet pelo usuário: voltar à sala com o controle da tela funcionando |
+
+| Teste novo | O que garante |
+| --- | --- |
+| `stream::sender::tests::touches_follow_the_friend_after_leaving_and_rejoining_the_room` | O amigo sai da sala e volta com conexão nova: os toques do Remote Play chegam à conexão nova, no mesmo slot. Fora da sala, um slot provisório; ao voltar, o provisório sai (um jogador só) |
+| `stream::tests::an_offer_on_the_new_session_of_the_same_friend_takes_over` | Reconexão rápida no aparelho que assiste: a oferta pela sessão nova do mesmo amigo é aceita e reabre o player; a sessão antiga, ao cair, não apaga a transmissão; outro amigo continua recusado |
+| `tests/stream-metrics.test.mjs` (diagnóstico) | FPS que chega e que decodifica por intervalo, tempo de decodificação, quadros descartados e o gargalo (decodificador, tela, rede, ok, sem dados) |
+| `tests/remote-play.test.mjs` (perfil 🐢) | Quatro perfis; o 🐢 Aparelho leve pede 8 Mbit/s e até 1280 px, e a tela menor que isso continua mandando |
+
+Não coberto por teste automático: a corrida no PC que transmite (`unregister` convidando a sessão nova), porque exige uma transmissão de verdade (captura e codificador). Coberta por revisão do código; conferir no aparelho.
+
+## v0.5.7 (correção do APK de release)
+
+| Verificação | Resultado |
+| --- | --- |
+| `npm run build` (vue-tsc + Vite), dentro do `scripts\build-apk.ps1` | Sem erros (122 módulos) |
+| Rust para Android (`aarch64`, `armv7`) | Sem erros; só avisos de código não usado no Android (`gamepad.rs`, `convert.rs`, `pacer.rs` etc., que são do Windows) |
+| Kotlin (`ControllerPlugin.setStreamWifi`) e empacotamento | Compilou. 2 APKs assinados (assinatura conferida pelo script) em `release\v0.5.7\android\` |
+| Tamanho com o R8 desligado | `arm64-v8a` 28,5 MB (era 23,2 MB com R8); `armeabi-v7a` 22,5 MB (era 17,2 MB) |
+| Leitor de QR Code e Remote Play no aparelho | **Não testado**: nenhum aparelho ligado por USB (`adb devices` vazio) |
+
+Nenhum código Rust ou TypeScript mudou na v0.5.7, então a suíte da v0.5.6 abaixo continua valendo para eles. O roteiro para o aparelho está em [historico.md](historico.md#o-que-falta-confirmar-num-aparelho).
+
 ## Último resultado verificado (v0.5.6)
 
 | Verificação | Resultado |

@@ -961,6 +961,17 @@ impl Hub {
         st.devices.iter().find(|(_, d)| d.client_id == client_id).map(|(&c, _)| c)
     }
 
+    /// (v0.5.8) Conexão atual do aparelho `client_id`, se ele estiver na sala. A conexão muda
+    /// quando o aparelho sai e volta (ou reconecta), mas o `client_id` continua o mesmo.
+    pub fn conn_of(&self, client_id: &str) -> Option<u64> {
+        Self::conn_by_client(&self.lock(), client_id)
+    }
+
+    /// (v0.5.8) `client_id` do aparelho na conexão `conn`, se ela ainda existir.
+    pub fn client_of(&self, conn: u64) -> Option<String> {
+        self.lock().devices.get(&conn).map(|d| d.client_id.clone())
+    }
+
     pub fn disconnect(&self, client_id: &str) -> bool {
         let (found, relayed) = self.mutate(|st| {
             let Some(conn) = Self::conn_by_client(st, client_id) else {

@@ -466,9 +466,42 @@ class ControllerPlugin(private val activity: Activity) : Plugin(activity), Input
         window.attributes = lp
     }
 
+    private var streamWifiHigh: android.net.wifi.WifiManager.WifiLock? = null
+    private var streamWifiLow: android.net.wifi.WifiManager.WifiLock? = null
+
+    /**
+     * (v0.5.7) Wi-Fi sem economia de energia enquanto o Remote Play recebe a transmissão. Sem as
+     * travas, o rádio do tablet "cochila" entre os beacons do roteador e o vídeo chega em rajadas:
+     * ping alto e poucos FPS. Antes só o modo controle (`PadSessionService`) e a captura de tela
+     * seguravam esse Wi-Fi; quem só assistia ficava sem. A de baixa latência (Android 10+) vale com
+     * o app na frente, que é o caso do Remote Play em tela cheia.
+     */
+    @Suppress("DEPRECATION")
+    private fun setStreamWifi(on: Boolean) {
+        runCatching {
+            if (on) {
+                val wm = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager ?: return
+                if (streamWifiHigh == null) {
+                    streamWifiHigh = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "pta:watch").apply { setReferenceCounted(false) }
+                }
+                if (streamWifiHigh?.isHeld == false) streamWifiHigh?.acquire()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (streamWifiLow == null) {
+                        streamWifiLow = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "pta:watch-ll").apply { setReferenceCounted(false) }
+                    }
+                    if (streamWifiLow?.isHeld == false) streamWifiLow?.acquire()
+                }
+            } else {
+                streamWifiHigh?.let { if (it.isHeld) it.release() }
+                streamWifiLow?.let { if (it.isHeld) it.release() }
+            }
+        }
+    }
+
     /** (v0.5.3) Tela cheia do Remote Play. Veja o comando `immersive`. */
     private fun applyImmersive(on: Boolean) {
         immersiveOn = on
+        setStreamWifi(on)
         val window = activity.window
         val bars = WindowInsetsControllerCompat(window, window.decorView)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

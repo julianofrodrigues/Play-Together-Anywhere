@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted } from "vue";
 import ThemeToggle from "../ThemeToggle.vue";
 import { OPACITY_MAX, OPACITY_MIN, PROFILES, type ProfileId } from "../../composables/remotePlay";
-import type { StreamMetrics } from "../../composables/streamMetrics";
+import { bottleneck, bottleneckText, type StreamMetrics } from "../../composables/streamMetrics";
 import { layoutChip, type PadLayout } from "../../composables/padLayout";
 
 /**
@@ -35,6 +35,10 @@ const decoderText = computed(() => {
   const size = m.width && m.height ? ` · ${m.width}×${m.height}` : "";
   return `${m.codec} · ${hw}${m.decoder ? ` (${m.decoder})` : ""}${size}`;
 });
+
+function num(v: number | null | undefined, unit: string): string {
+  return typeof v === "number" ? `${v} ${unit}` : `— ${unit}`;
+}
 
 function onOpacity(e: Event): void {
   opacity.value = Number((e.target as HTMLInputElement).value);
@@ -109,6 +113,21 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
         </p>
 
         <p class="rp-menu__hint rp-menu__tech" title="Codec e decodificador do vídeo recebido">🎞️ {{ decoderText }}</p>
+
+        <!-- (v0.5.8) Diagnóstico: em que etapa o atraso e a perda de FPS acontecem. -->
+        <section class="rp-menu__group" aria-labelledby="rp-diag">
+          <h3 id="rp-diag" class="label">Diagnóstico</h3>
+          <dl class="rp-menu__diag">
+            <div><dt>Chegando</dt><dd>{{ num(metrics?.receivedFps, "FPS") }}</dd></div>
+            <div><dt>Decodificados</dt><dd>{{ num(metrics?.decodedFps, "FPS") }}</dd></div>
+            <div><dt>Na tela</dt><dd>{{ num(metrics?.fps, "FPS") }}</dd></div>
+            <div><dt>Rede (ida e volta)</dt><dd>{{ num(metrics?.rttMs, "ms") }}</dd></div>
+            <div><dt>Buffer</dt><dd>{{ num(metrics?.bufferMs, "ms") }}</dd></div>
+            <div><dt>Decodificação</dt><dd>{{ num(metrics?.decodeMs, "ms/quadro") }}</dd></div>
+            <div><dt>Perdidos (1 s)</dt><dd>{{ metrics ? `${metrics.lostPackets} pacotes · ${metrics.droppedFrames} quadros` : "—" }}</dd></div>
+          </dl>
+          <p class="rp-menu__hint" role="status">{{ bottleneckText(bottleneck(metrics)) }}</p>
+        </section>
 
         <button class="btn rp-menu__end" type="button" @click="emit('end')">⏹ Encerrar stream</button>
       </div>
@@ -212,6 +231,29 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
 
 .rp-menu__tech {
   word-break: break-word;
+}
+
+/* (v0.5.8) Diagnóstico: duas colunas, números alinhados. */
+.rp-menu__diag {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.rp-menu__diag div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rp-menu__diag dt {
+  color: var(--text-muted);
+}
+
+.rp-menu__diag dd {
+  margin: 0;
+  font-family: var(--font-mono);
 }
 
 .rp-menu__end {

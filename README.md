@@ -5,7 +5,7 @@
 </p>
 
 
-**Versão: v0.5.6** (modo controle direto pelo QR Code, mouse do PC mais estável e rápido no tablet, APK de release leve e ícone do app corrigido no Windows). A v0.5.5 trouxe o celular como Host: transmite a tela e o som para o PC ou a TV, o mouse do PC toca a tela do celular e outros celulares viram controles no Hub. O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+**Versão: v0.5.8** (sair da sala e voltar sem perder o controle da tela no Remote Play, diagnóstico de FPS e atraso no menu rápido e perfil 🐢 Aparelho leve). A v0.5.7 corrigiu o APK de release, em que os leitores de QR Code fechavam o app, e manteve o Wi-Fi do tablet sem economia de energia enquanto ele assiste. A v0.5.6 trouxe o modo controle direto pelo QR Code, o mouse do PC mais estável no tablet, o APK de release leve e o ícone do app corrigido no Windows. A v0.5.5 trouxe o celular como Host: transmite a tela e o som para o PC ou a TV, o mouse do PC toca a tela do celular e outros celulares viram controles no Hub. O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
 
 **Autor:** Juliano Ferreira Rodrigues. © Juliano Ferreira Rodrigues, licença MIT (veja [Licença](#licença)).
 
@@ -22,7 +22,7 @@ Você não precisa instalar Node, Rust nem nada de programação.
 ### No PC (Windows)
 
 1. Abra a página **[Releases](../../releases/latest)** do projeto.
-2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.5.6_x64-setup.exe`**.
+2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.5.8_x64-setup.exe`**.
 3. Dê dois cliques no arquivo baixado e siga o instalador.
    - Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo**. O aviso aparece porque o app ainda não tem assinatura digital paga.
 4. Abra o **Play Together Anywhere** pelo menu Iniciar.
@@ -30,24 +30,40 @@ Você não precisa instalar Node, Rust nem nada de programação.
 
 | Arquivo | Para quem |
 | --- | --- |
-| `Play Together Anywhere_0.5.6_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
-| `Play Together Anywhere_0.5.6_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
-| `Play Together Anywhere 0.5.6 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
+| `Play Together Anywhere_0.5.8_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
+| `Play Together Anywhere_0.5.8_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
+| `Play Together Anywhere 0.5.8 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
 | `SHA256SUMS.txt` | Opcional: confere se o download não foi corrompido |
 
 **O atalho ficou com o ícone antigo?** Até a v0.5.5, a página de Releases e o pacote de release tinham também instaladores de versões antigas (com o ícone padrão do Tauri), e o Windows guarda o ícone do atalho num cache. Desde a v0.5.6 a release leva só os instaladores da versão, e o instalador `.exe` pede ao Windows para recarregar os ícones. Se o atalho ainda mostrar o ícone antigo (por exemplo, depois de instalar o `.msi`), apague o atalho e crie de novo, ou reinicie o PC.
 
 ### No celular ou tablet (Android)
 
-1. Na mesma página **[Releases](../../releases/latest)**, baixe **`Play-Together-Anywhere_0.5.6_arm64-v8a.apk`** (quase todos os aparelhos de 2017 para cá). Aparelhos antigos de 32 bits usam o `armeabi-v7a`.
+1. Na mesma página **[Releases](../../releases/latest)**, baixe **`Play-Together-Anywhere_0.5.8_arm64-v8a.apk`** (quase todos os aparelhos de 2017 para cá). Aparelhos de 32 bits (como alguns tablets) usam **`Play-Together-Anywhere_0.5.8_armeabi-v7a.apk`**. **Se você instalou a v0.5.6, atualize:** nela o leitor de QR Code fechava o app.
 2. Abra o arquivo no aparelho. Na primeira vez o Android pede para permitir **Instalar apps desconhecidos** para o app que abriu o arquivo (Arquivos, Chrome, Drive).
 3. Se uma versão de teste (de depuração ou assinada com outra chave) já estiver instalada, desinstale antes: o Android só instala por cima um APK com a mesma assinatura.
 
-O APK de release do `arm64-v8a` tem cerca de 23 MB (medido na v0.5.6). O de depuração (`--debug`) passa de 1 GB, porque leva os símbolos de depuração e as 4 arquiteturas: use-o só no desenvolvimento.
+Os APKs de release têm cerca de 28,5 MB (`arm64-v8a`) e 22,5 MB (`armeabi-v7a`), medidos na v0.5.8. O de depuração (`--debug`) passa de 1 GB, porque leva os símbolos de depuração e as 4 arquiteturas: use-o só no desenvolvimento.
 
 Requisitos: Windows 10 ou 11, 64 bits. Para transmitir a tela com pouco atraso, uma placa de vídeo com codificador H.264 (NVIDIA GTX 600 ou mais nova, Intel HD Graphics 4000 ou mais nova, AMD Radeon HD 7000 ou mais nova). Sem ela, o app usa o codificador por software do Windows, que pesa mais na CPU.
 
 Quem já usa uma versão anterior pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Use a mesma versão em todos os aparelhos.** As versões 0.5.x conversam entre si, mas as correções só valem com a versão nova nos dois lados. A v0.4.0 não conversa com as versões mais novas.
+
+## Novidades da v0.5.8
+
+Atualize **o PC e o celular**: a correção do controle fica no PC que transmite.
+
+- **Sair da sala e voltar com o controle funcionando.** Ao sair da sala e entrar de novo (ou quando o Wi-Fi piscava), a imagem do Remote Play voltava, mas o controle da tela não mexia mais no jogo: o PC mandava os toques para a conexão antiga do aparelho. Agora ele segue o aparelho, e o convite para a transmissão vai para a conexão nova mesmo quando ela entra antes de a antiga cair.
+- **Diagnóstico no menu rápido do Remote Play.** Mostra quantos quadros por segundo chegam, quantos o aparelho decodifica e quantos vão para a tela, além do atraso da rede, do buffer e da decodificação, e diz onde está o gargalo. Veja [doc/remote-play.md](doc/remote-play.md).
+- **Perfil 🐢 Aparelho leve.** Para tablets e celulares que não dão conta de 1080p60: imagem de até 1280 px e 8 Mbit/s, sem buffer extra.
+
+## Novidades da v0.5.7
+
+Só o app do celular e do tablet muda. O PC continua igual (a versão sobe para os dois lados ficarem iguais).
+
+- **Leitores de QR Code não fecham mais o app.** Na v0.5.6, no APK de release, abrir **Modo controle → Ler QR Code** ou **Ler QR Code do convite** fechava o app. O release usava o R8 (um otimizador que renomeia e remove classes) e os plugins do Tauri dependem de nomes e de reflexão. Agora o R8 fica desligado no release; o APK fica maior, mas funciona. Explicação e como religar: [doc/mobile.md](doc/mobile.md).
+- **Wi-Fi do tablet sem economia de energia ao assistir.** O Remote Play agora segura o Wi-Fi em alto desempenho e baixa latência enquanto está aberto, como o modo controle e a transmissão já faziam. A intenção é reduzir o ping alto e os ~10 FPS que apareceram no tablet.
+- **O que não foi confirmado:** a causa do fechamento do app é a explicação mais provável pelo código, mas eu não tinha um aparelho ligado para ler o `logcat`; e o ganho de FPS e ping no tablet precisa ser medido no aparelho. O que testar e o que fazer se persistir: [doc/historico.md](doc/historico.md#v057-correção-do-apk-de-release-leitor-de-qr-code-fechava-o-app-e-wi-fi-sem-economia-ao-assistir).
 
 ## Novidades da v0.5.6
 
@@ -70,7 +86,7 @@ O app do celular ou tablet vira um controle do PC sem criar a identidade (`Nick#
 
 ### APK de release leve e ícone no Windows
 
-- `scripts\build-apk.ps1` gera o APK de release otimizado, **um por arquitetura** e **assinado**, em `release\v0.5.6\android\` (veja [Gerar o APK do Android](#gerar-o-apk-do-android-leve-e-assinado)).
+- `scripts\build-apk.ps1` gera o APK de release otimizado, **um por arquitetura** e **assinado**, em `release\v<versão>\android\` (veja [Gerar o APK do Android](#gerar-o-apk-do-android-leve-e-assinado)).
 - O atalho da Área de Trabalho usa o ícone novo também em PCs que já tinham uma versão antiga instalada (veja acima).
 
 ## Novidades da v0.5.5 (celular Host)
@@ -929,7 +945,7 @@ cd src-tauri
 cargo test
 ```
 
-São 212 testes (v0.5.6): 211 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes de cada versão estão descritos em [doc/historico.md](doc/historico.md) e [doc/testes.md](doc/testes.md). Os 84 da v0.3.0 cobrem:
+São 214 testes (v0.5.8): 213 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes de cada versão estão descritos em [doc/historico.md](doc/historico.md) e [doc/testes.md](doc/testes.md). Os 84 da v0.3.0 cobrem:
 
 - o convite de amigo: assinatura do Nick#ID (inclusive forjada e repetida), aprovação, recusa, amigo confiável, convite de uso único e sala cheia;
 - a conexão **LAN Direta** ponta a ponta (descoberta por UDP, WebSocket, cartão e entrada no controle virtual) e a **Internet P2P** ponta a ponta com WebRTC real (dois pares no mesmo PC, sem STUN);
@@ -974,7 +990,7 @@ São 11 testes (Node 22.18 ou mais novo):
 npm run test:stream
 ```
 
-São 6 testes do `streamMetrics.ts` (Node 22.18 ou mais novo): endereços de rede local, modo LAN / Internet / TURN, FPS e latência a partir do `getStats()`, codec e decodificação por hardware (v0.5.3), Opus estéreo na resposta SDP e a mensagem de 17 bytes do canal `input`.
+São 7 testes do `streamMetrics.ts` (Node 22.18 ou mais novo): endereços de rede local, modo LAN / Internet / TURN, FPS e latência a partir do `getStats()`, codec e decodificação por hardware (v0.5.3), diagnóstico do gargalo do Remote Play (v0.5.8), Opus estéreo na resposta SDP e a mensagem de 17 bytes do canal `input`.
 
 ### Testes do app no celular (inclui o Remote Play)
 

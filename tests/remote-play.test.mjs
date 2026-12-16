@@ -19,14 +19,15 @@ import {
   OPACITY_MIN,
   orderVideoCodecs,
   profileById,
+  profileMaxWidth,
   PROFILES,
   withSeq,
 } from "../src/composables/remotePlay.ts";
 
-test("perfis: três opções, padrão de latência mínima e pedido que o PC entende", () => {
+test("perfis: quatro opções, padrão de latência mínima e pedido que o PC entende", () => {
   assert.deepEqual(
     PROFILES.map((p) => p.id),
-    ["competitive", "balanced", "saver"],
+    ["competitive", "light", "balanced", "saver"],
   );
   assert.equal(profileById("nao-existe").id, "competitive", "valor salvo inválido volta ao padrão");
   assert.equal(profileById(undefined).jitterMs, 0, "latência mínima não põe buffer extra");
@@ -34,9 +35,21 @@ test("perfis: três opções, padrão de latência mínima e pedido que o PC ent
   assert.equal(bitrateRequest(profileById("saver")), '{"type":"maxBitrate","bps":4000000}');
   assert.equal(bitrateRequest(profileById("competitive")), '{"type":"maxBitrate","bps":null}');
   // Do mais rápido ao mais estável: o buffer cresce e a taxa cai.
-  const [a, b, c] = PROFILES;
+  const [a, , b, c] = PROFILES;
   assert.ok(a.jitterMs < b.jitterMs && b.jitterMs < c.jitterMs);
   assert.ok(b.maxBitrate > c.maxBitrate && a.maxBitrate === null);
+});
+
+test("(v0.5.8) perfil 🐢 Aparelho leve: sem buffer extra e imagem de até 1280 px", () => {
+  const light = profileById("light");
+  assert.equal(light.jitterMs, 0);
+  assert.equal(bitrateRequest(light), '{"type":"maxBitrate","bps":8000000}');
+  assert.equal(profileMaxWidth(1920, light), 1280, "tela grande: o perfil manda");
+  assert.equal(profileMaxWidth(1024, light), 1024, "tela menor que o perfil: a tela manda");
+  assert.equal(profileMaxWidth(null, light), 1280);
+  // Os outros perfis não mexem na resolução.
+  assert.equal(profileMaxWidth(1920, profileById("competitive")), 1920);
+  assert.equal(profileMaxWidth(null, profileById("saver")), null);
 });
 
 test("opacidade dos botões: faixa, arredondamento e valores salvos quebrados", () => {

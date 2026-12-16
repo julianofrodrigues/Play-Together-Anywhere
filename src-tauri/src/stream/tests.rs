@@ -164,6 +164,35 @@ fn watching_resumes_by_itself_after_the_link_drops_and_returns() {
     assert!(!svc.snapshot().incoming.unwrap().rejoin);
 }
 
+/// (v0.5.8) Reconexão rápida: a sessão nova do mesmo amigo entra (e manda a oferta) antes de a
+/// antiga terminar. Antes, a oferta era recusada como se fosse "outro amigo transmitindo".
+#[test]
+fn an_offer_on_the_new_session_of_the_same_friend_takes_over() {
+    let svc = service();
+    let (a, _ra) = memory_pair();
+    let old = svc.register(peer("Ana", 'a'), LinkKind::Lan, Role::Guest, a.tx.clone(), None);
+    svc.on_message(old.id, Msg::StreamOffer { sid: 7, sdp: SDP.into() });
+    svc.viewer_offer(7).unwrap(); // assistindo
+
+    let (b, mut rb) = memory_pair();
+    let new = svc.register(peer("Ana", 'a'), LinkKind::Lan, Role::Guest, b.tx.clone(), None);
+    svc.on_message(new.id, Msg::StreamOffer { sid: 7, sdp: SDP.into() });
+    let inc = svc.snapshot().incoming.expect("a oferta nova foi aceita");
+    assert_eq!((inc.link_id, inc.rejoin), (new.id, true), "sessão nova, player reabre sozinho");
+
+    // A sessão antiga termina depois: não apaga a transmissão que já está na nova.
+    drop(old);
+    assert_eq!(svc.snapshot().incoming.unwrap().link_id, new.id);
+    assert!(rb.rx.try_recv().is_err(), "nada de StreamLeave para a sessão nova");
+
+    // Outro amigo continua sendo recusado enquanto assistimos.
+    let (c, mut rc) = memory_pair();
+    let beto = svc.register(peer("Beto", 'b'), LinkKind::Lan, Role::Guest, c.tx.clone(), None);
+    svc.viewer_offer(7).unwrap();
+    svc.on_message(beto.id, Msg::StreamOffer { sid: 9, sdp: SDP.into() });
+    assert!(matches!(next_msg(&mut rc), Msg::StreamLeave { sid: 9, .. }));
+}
+
 /// (v0.5.3) Perfil do Remote Play: quem assiste pode baixar a taxa de vídeo (vale para todos,
 /// porque o codificador é um só), nunca subir acima da rota. O limite some quando ele sai.
 #[test]

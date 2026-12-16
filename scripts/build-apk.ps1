@@ -80,7 +80,6 @@ if (-not (Test-Path $props)) {
 }
 
 # ---------------------------------------------------------------- 2. build
-$started = Get-Date
 Write-Host "Gerando o APK de release $version para: $($Targets -join ', ') (a primeira vez pode levar mais de 20 minutos)"
 Push-Location $root
 try {
@@ -98,8 +97,14 @@ $out = Join-Path $root "release\v$version\android"
 New-Item -ItemType Directory -Force $out | Out-Null
 Get-ChildItem (Join-Path $out "*") -File -Include *.apk, SHA256SUMS.txt -ErrorAction SilentlyContinue | Remove-Item -Force
 
-$apks = @(Get-ChildItem $outputs -Recurse -File -Filter "*-release*.apk" | Where-Object { $_.LastWriteTime -ge $started.AddMinutes(-1) })
-if ($apks.Count -eq 0) { throw "Nenhum APK de release novo em $outputs." }
+# (v0.5.8) Escolhe os APKs pelas arquiteturas pedidas, não pela hora do arquivo. Antes, um APK que
+# o Gradle considerou atualizado (sem mudança desde o build anterior) não era copiado, e a pasta
+# saía só com o outro. O build acima terminou sem erro, então os dois estão em dia.
+$flavorOf = @{ aarch64 = "arm64"; armv7 = "arm"; i686 = "x86"; x86_64 = "x86_64" }
+$wanted = @($Targets | ForEach-Object { if ($flavorOf.ContainsKey($_)) { $flavorOf[$_] } else { $_ } })
+$apks = @(Get-ChildItem $outputs -Recurse -File -Filter "*-release*.apk" | Where-Object { $wanted -contains $_.Directory.Parent.Name })
+$missing = @($wanted | Where-Object { $f = $_; -not ($apks | Where-Object { $_.Directory.Parent.Name -eq $f }) })
+if ($missing.Count -gt 0) { throw "O Gradle não gerou o APK de: $($missing -join ', ') (em $outputs)." }
 
 # O apksigner precisa de Java. Sem JAVA_HOME (o Tauri acha o Java do Android Studio sozinho, mas o
 # apksigner não), a verificação falhava com "JAVA_HOME is not set" e o aviso parecia problema de assinatura.

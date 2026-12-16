@@ -13,6 +13,7 @@ import {
   maxWidthRequest,
   nativePacket,
   profileById,
+  profileMaxWidth,
   viewerMaxWidth,
   withSeq,
 } from "../composables/remotePlay";
@@ -167,7 +168,8 @@ function sendProfile(): void {
   rx.sendText(bitrateRequest(profile.value));
   // (v0.5.4) Resolução que esta tela aproveita: acima disso o PC reduz a imagem pela metade,
   // o que alivia o decodificador do celular (FPS) e a rede.
-  rx.sendText(maxWidthRequest(viewerMaxWidth(screen.width, screen.height, window.devicePixelRatio)));
+  // (v0.5.8) O perfil 🐢 Aparelho leve baixa ainda mais (até 1280 px).
+  rx.sendText(maxWidthRequest(profileMaxWidth(viewerMaxWidth(screen.width, screen.height, window.devicePixelRatio), profile.value)));
 }
 
 watch(profile, () => {

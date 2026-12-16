@@ -139,7 +139,12 @@ pub struct InputRouter {
     link: LinkKind,
     /// Se quem assiste já é um jogador desta sala (amigo conectado), a manete 1
     /// dele continua no mesmo slot, sem ocupar outro.
-    existing: Option<u64>,
+    ///
+    /// (v0.5.8) Guarda o `client_id` do aparelho na sala, não o número da conexão. Ao sair da
+    /// sala e voltar (ou reconectar depois de o Wi-Fi piscar), a sala dá uma conexão nova ao
+    /// mesmo `client_id`; com o número fixo, os toques do Remote Play iam para a conexão antiga,
+    /// que não existe mais, e eram descartados em silêncio ("o controle da tela parou").
+    existing: Option<String>,
     pads: Mutex<Vec<PadConn>>,
     /// Última sequência aplicada de cada manete (descarta pacotes que chegam fora de ordem).
     last_seq: Mutex<[Option<u16>; MAX_VIEWER_PADS]>,
@@ -148,6 +153,7 @@ pub struct InputRouter {
 impl InputRouter {
     pub fn new(hub: Arc<Hub>, viewer_name: &str, viewer_key: &str, link: LinkKind, existing: Option<u64>) -> Self {
         let key: String = viewer_key.chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+        let existing = existing.and_then(|conn| hub.client_of(conn));
         Self {
             hub,
             name: viewer_name.to_owned(),
@@ -174,12 +180,20 @@ impl InputRouter {
             return;
         }
         if idx == 0 {
-            if let Some(conn) = self.existing {
+            if let Some(conn) = self.existing.as_deref().and_then(|c| self.hub.conn_of(c)) {
                 // (v0.4.4) Mesmo slot da sessão da sala: a transmissão tem prioridade,
                 // senão o reenvio de 1 s da sessão "soltava" o botão segurado.
                 self.hub.apply_stream_input(conn, packet);
+                // (v0.5.8) Voltou para a sala: o slot provisório (abaixo) não fica de fantasma.
+                let mut pads = self.pads.lock().unwrap_or_else(|p| p.into_inner());
+                if let PadConn::Joined(old, _) = &pads[0] {
+                    self.hub.leave(*old);
+                    pads[0] = PadConn::Free;
+                }
                 return;
             }
+            // (v0.5.8) Fora da sala agora (saiu ou está reconectando): a manete 1 ganha um
+            // slot próprio, como a de quem só assiste, em vez de ser descartada.
         }
         let mut pads = self.pads.lock().unwrap_or_else(|p| p.into_inner());
         if let PadConn::Joined(_, rx) = &mut pads[idx] {
@@ -645,6 +659,43 @@ mod tests {
         r.apply(&packet(0, buttons::Y));
         assert_eq!(hub.snapshot().slots.iter().filter(|s| s.device.is_some()).count(), 1);
         assert_eq!(backend.handles()[0].state().buttons, buttons::Y);
+    }
+
+    /// (v0.5.8) REPRODUÇÃO de "saí da sala, voltei e o controle da tela parou": o amigo sai da
+    /// sala e entra de novo com a transmissão aberta. A sala dá uma conexão nova ao mesmo
+    /// aparelho; os toques do Remote Play têm de chegar à conexão nova, no mesmo slot.
+    #[test]
+    fn touches_follow_the_friend_after_leaving_and_rejoining_the_room() {
+        let backend = Arc::new(MockBackend::default());
+        let hub = Arc::new(Hub::new(backend.clone()));
+        let join = || {
+            let (tx, rx) = unbounded_channel();
+            let req = JoinRequest {
+                credential: Credential::Approved,
+                client_id: "peer-tablet".into(),
+                name: "Tablet#1234".into(),
+                mode: PadKind::Xinput,
+                link: LinkKind::Lan,
+            };
+            (hub.join(req, tx).unwrap(), rx)
+        };
+        let (first, _rx1) = join();
+        let r = InputRouter::new(hub.clone(), "Tablet#1234", "k", LinkKind::Lan, Some(first.conn_id));
+        r.apply(&packet_seq(0, buttons::A, 1));
+        assert_eq!(backend.handles()[0].state().buttons, buttons::A);
+
+        // Saiu da sala: enquanto está fora, o toque ganha um slot provisório (não some).
+        hub.leave(first.conn_id);
+        r.apply(&packet_seq(0, buttons::B, 2));
+        assert_eq!(names(&hub), ["Tablet#1234"], "slot provisório com o nome dele");
+
+        // Voltou: conexão nova, mesmo aparelho. O toque vai para ela e o provisório sai.
+        let (second, _rx2) = join();
+        assert_ne!(second.conn_id, first.conn_id);
+        r.apply(&packet_seq(0, buttons::X, 3));
+        assert_eq!(hub.snapshot().slots.iter().filter(|s| s.device.is_some()).count(), 1, "sem jogador fantasma");
+        let pressed: Vec<u16> = backend.plugged().iter().map(|h| h.state().buttons).collect();
+        assert_eq!(pressed, [buttons::X]);
     }
 
     /// (v0.4.4) REPRODUÇÃO do "R2 virando cliques repetidos" no P1: o amigo está na sala

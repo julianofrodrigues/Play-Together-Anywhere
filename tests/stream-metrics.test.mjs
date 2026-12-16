@@ -3,6 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  bottleneck,
+  bottleneckText,
   classifyRoute,
   inputMessage,
   isPrivateAddress,
@@ -95,6 +97,47 @@ test("(v0.5.3) codec e decodificação por hardware do vídeo recebido", () => {
   // Navegador que não informa: nada inventado.
   const none = readMetrics(report({ local, remote }), null).metrics;
   assert.deepEqual([none.codec, none.decoder, none.hardwareDecoder], [null, null, null]);
+});
+
+test("(v0.5.8) diagnóstico: FPS que chega, que decodifica e onde está o gargalo", () => {
+  const local = cand("L", "host", "192.168.0.5");
+  const remote = cand("R", "host", "192.168.0.9");
+  const at = (ms, video) => report({ local, remote, rtt: 0.004, video: { timestamp: ms, ...video } });
+  const first = readMetrics(at(1000, { framesReceived: 0, framesDecoded: 0 }), null);
+  assert.equal(first.metrics.receivedFps, null, "primeira leitura: sem intervalo");
+  assert.equal(bottleneck(first.metrics), "unknown");
+
+  // 1 s depois: chegaram 60 quadros, só 20 decodificados, 25 ms por quadro. É o decodificador.
+  const slow = readMetrics(
+    at(2000, { framesReceived: 60, framesDecoded: 20, totalDecodeTime: 0.5, framesPerSecond: 20 }),
+    first.cursor,
+  ).metrics;
+  assert.deepEqual([slow.receivedFps, slow.decodedFps, slow.decodeMs], [60, 20, 25]);
+  assert.equal(bottleneck(slow), "decoder");
+  assert.match(bottleneckText("decoder"), /Aparelho leve/);
+
+  // Tudo em dia, mas com perda de pacotes: rede.
+  const lossy = readMetrics(
+    at(2000, { framesReceived: 60, framesDecoded: 60, totalDecodeTime: 0.12, packetsLost: 4, framesPerSecond: 60 }),
+    first.cursor,
+  ).metrics;
+  assert.equal(bottleneck(lossy), "network");
+
+  // Quadros descartados pelo player: tela.
+  const dropped = readMetrics(
+    at(2000, { framesReceived: 60, framesDecoded: 60, totalDecodeTime: 0.12, framesDropped: 5, framesPerSecond: 55 }),
+    first.cursor,
+  ).metrics;
+  assert.equal(dropped.droppedFrames, 5);
+  assert.equal(bottleneck(dropped), "display");
+
+  // Nada errado.
+  const fine = readMetrics(
+    at(2000, { framesReceived: 60, framesDecoded: 60, totalDecodeTime: 0.12, framesPerSecond: 60 }),
+    first.cursor,
+  ).metrics;
+  assert.equal(bottleneck(fine), "ok");
+  assert.equal(bottleneck(null), "unknown");
 });
 
 test("resposta SDP pede Opus estéreo só na linha do Opus", () => {
