@@ -95,6 +95,46 @@ pub enum MediaUpdate {
     Warning(String),
     /// A transmissão precisa acabar (janela fechada, captura impossível).
     Failed(String),
+    /// (v0.6.0) Estado do som (de que app vem, ou por que está mudo). Separado do `Warning`,
+    /// que a captura de vídeo apaga quando um problema dela passa.
+    Audio(String),
+}
+
+/// (v0.6.0) Quadro H.264 já codificado (Annex B), entregue a quem não usa WebRTC (a rota MSE
+/// da TV, `mse.rs`).
+#[derive(Debug)]
+pub struct TapFrame {
+    pub data: Vec<u8>,
+    pub duration: Duration,
+    pub key: bool,
+}
+
+/// (v0.6.0) Saídas da mídia para a rota MSE. Sem ninguém inscrito, publicar não copia nada.
+#[derive(Clone)]
+pub struct Taps {
+    pub video: tokio::sync::broadcast::Sender<Arc<TapFrame>>,
+    /// PCM f32 intercalado, 48 kHz estéreo, em pedaços de 10 ms (já com o silêncio da janela escondida).
+    pub pcm: tokio::sync::broadcast::Sender<Arc<Vec<f32>>>,
+}
+
+impl Taps {
+    fn new() -> Self {
+        // ~2 s de vídeo a 60 FPS e ~4 s de som: quem atrasa mais que isso perde quadros e espera o
+        // próximo quadro-chave.
+        Self { video: tokio::sync::broadcast::channel(120).0, pcm: tokio::sync::broadcast::channel(400).0 }
+    }
+
+    pub fn publish_video(&self, data: &[u8], duration: Duration, key: bool) {
+        if self.video.receiver_count() > 0 {
+            let _ = self.video.send(Arc::new(TapFrame { data: data.to_vec(), duration, key }));
+        }
+    }
+
+    pub fn publish_pcm(&self, pcm: &[f32]) {
+        if self.pcm.receiver_count() > 0 {
+            let _ = self.pcm.send(Arc::new(pcm.to_vec()));
+        }
+    }
 }
 
 /// (v0.4.3) Erros seguidos de captura da tela inteira antes de desistir (100 ms cada, ~60 s).
@@ -160,6 +200,10 @@ pub struct MediaPipeline {
     /// (v0.5.4) Largura máxima atual: a da rota ou a menor pedida por quem assiste.
     max_width: Arc<AtomicU32>,
     params: SendParams,
+    /// (v0.6.0) De onde vem o som (definido antes de `start`).
+    audio_plan: std::sync::Mutex<super::audio_target::AudioPlan>,
+    /// (v0.6.0) Saídas para a rota MSE da TV.
+    pub taps: Taps,
 }
 
 impl MediaPipeline {
@@ -201,8 +245,20 @@ impl MediaPipeline {
             blank: Arc::new(AtomicBool::new(false)),
             max_width: Arc::new(AtomicU32::new(params.max_width)),
             params,
+            audio_plan: std::sync::Mutex::new(super::audio_target::AudioPlan::System),
+            taps: Taps::new(),
         })
     }
+
+    /// (v0.6.0) De onde vem o som. Vale para o próximo `start`.
+    pub fn set_audio_plan(&self, plan: super::audio_target::AudioPlan) {
+        *self.audio_plan.lock().unwrap_or_else(|p| p.into_inner()) = plan;
+    }
+
+    pub fn audio_plan(&self) -> super::audio_target::AudioPlan {
+        self.audio_plan.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
 
     /// (v0.5.4) Taxa da rota com que a transmissão começou (o teto do controle automático).
     pub fn route_bitrate(&self) -> u32 {
@@ -289,6 +345,7 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
     {
         let (stop, up, fk, rt, video, bitrate) =
             (m.stop.clone(), up.clone(), m.force_key.clone(), rt.clone(), m.video.clone(), m.bitrate.clone());
+        let taps = m.taps.clone();
         let frames_rx = frames.clone();
         std::thread::Builder::new()
             .name("pta-encoder".into())
@@ -313,6 +370,8 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
                         if let Some((encoder, hardware, width, height)) = announce.borrow_mut().take() {
                             up(MediaUpdate::Live { encoder, hardware, width, height });
                         }
+                        // (v0.6.0) A TV pela rota MSE recebe o mesmo quadro (sem codificar de novo).
+                        taps.publish_video(&f.data, duration, f.key);
                         let _ = rt.block_on(video.write_sample(&Sample { data: f.data.into(), duration, ..Default::default() }));
                     },
                 ))
@@ -541,8 +600,10 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
         }
     }
 
-    // Áudio: loopback -> quadros de 10 ms -> Opus -> RTP.
+    // Áudio: loopback (do PC inteiro ou de um app, v0.6.0) -> quadros de 10 ms -> Opus -> RTP.
     let (stop, audio, blank) = (m.stop.clone(), m.audio.clone(), m.blank.clone());
+    let plan = m.audio_plan();
+    let taps = m.taps.clone();
     std::thread::Builder::new()
         .name("pta-audio".into())
         .spawn(move || {
@@ -552,24 +613,34 @@ fn start_impl(m: &MediaPipeline, source: CaptureSource, rt: tokio::runtime::Hand
             };
             let mut pacer = AudioPacer::new(Instant::now());
             let mut packet = [0u8; MAX_PACKET];
-            let r = guarded("o áudio", || super::audio_win::run(&stop, |pcm| {
-                pacer.push(pcm);
-                while let Some(mut chunk) = pacer.pop(Instant::now()) {
-                    // (v0.4.4) Janela escondida: silêncio no lugar do som do PC. Os pacotes
-                    // continuam saindo (o Opus manda silêncio quase sem banda), então o som
-                    // volta sincronizado com a imagem.
-                    if blank.load(Ordering::Relaxed) {
-                        chunk.fill(0.0);
-                    }
-                    if let Ok(n) = enc.encode(&chunk, &mut packet) {
-                        let sample = Sample { data: packet[..n].to_vec().into(), duration: Duration::from_millis(FRAME_MS), ..Default::default() };
-                        let _ = rt.block_on(audio.write_sample(&sample));
-                    }
-                }
-            }))
+            let note = up.clone();
+            let r = guarded("o áudio", || {
+                super::audio_win::run(
+                    &stop,
+                    plan,
+                    |pcm| {
+                        pacer.push(pcm);
+                        while let Some(mut chunk) = pacer.pop(Instant::now()) {
+                            // (v0.4.4) Janela escondida: silêncio no lugar do som do PC. Os pacotes
+                            // continuam saindo (o Opus manda silêncio quase sem banda), então o som
+                            // volta sincronizado com a imagem.
+                            if blank.load(Ordering::Relaxed) {
+                                chunk.fill(0.0);
+                            }
+                            taps.publish_pcm(&chunk);
+                            if let Ok(n) = enc.encode(&chunk, &mut packet) {
+                                let sample =
+                                    Sample { data: packet[..n].to_vec().into(), duration: Duration::from_millis(FRAME_MS), ..Default::default() };
+                                let _ = rt.block_on(audio.write_sample(&sample));
+                            }
+                        }
+                    },
+                    |text| note(MediaUpdate::Audio(text)),
+                )
+            })
             .and_then(|r| r);
             if let Err(e) = r {
-                up(MediaUpdate::Warning(format!("Transmitindo sem som: {e}")));
+                up(MediaUpdate::Audio(format!("Transmitindo sem som: {e}")));
             }
         })
         .map_err(|e| e.to_string())?;

@@ -146,6 +146,48 @@ export interface StreamLink {
   route: LinkKind;
   /** "host" = o par entrou na sua sala; "guest" = você entrou na sala dele. */
   role: "host" | "guest";
+  /** (v0.6.0) É uma TV (página /tv) e a rota dela. `null`/ausente = amigo. */
+  tv?: TvRoute | null;
+}
+
+/** (v0.6.0) Espelha `TvRoute` em src-tauri/src/stream/mod.rs. */
+export type TvRoute = "webrtc" | "mse";
+
+/** (v0.6.0) Espelha `AudioChoice` em src-tauri/src/stream/audio_target.rs. */
+export type AudioChoice =
+  | { kind: "system" }
+  | { kind: "window" }
+  | { kind: "app"; exe: string }
+  | { kind: "exclude"; apps: string[] };
+
+/** (v0.6.0) Espelha `PendingTv` em src-tauri/src/tv.rs: uma TV pedindo para assistir. */
+export interface PendingTv {
+  id: number;
+  name: string;
+  code: string;
+  address: string;
+  route: TvRoute;
+}
+
+/** (v0.6.0) Espelha `ConnectedTv` em src-tauri/src/tv.rs. */
+export interface ConnectedTv {
+  id: number;
+  name: string;
+  address: string;
+  route: TvRoute;
+  linkId: number;
+}
+
+/** (v0.6.0) Espelha `TvSnapshot` em src-tauri/src/tv.rs. */
+export interface TvSnapshot {
+  pending: PendingTv[];
+  tvs: ConnectedTv[];
+}
+
+/** (v0.6.0) Espelha `TvInfo` em src-tauri/src/tv.rs. */
+export interface TvInfo {
+  urls: string[];
+  snapshot: TvSnapshot;
 }
 
 /** Espelha `ViewerView` em src-tauri/src/stream/mod.rs: um amigo na sua transmissão. */
@@ -184,6 +226,10 @@ export interface StreamOutgoing {
   touchControl?: boolean;
   /** (v0.5.5) Qualidade: automática, rede local ou Internet. */
   profile?: RouteProfile;
+  /** (v0.6.0) De onde vem o som ("Só o som de Jogo.exe"). */
+  audio?: string;
+  /** (v0.6.0) Estado atual do som (app excluído encontrado, ou por que está mudo). */
+  audioNote?: string | null;
 }
 
 /** Espelha `RouteProfile` em src-tauri/src/stream/mod.rs. */

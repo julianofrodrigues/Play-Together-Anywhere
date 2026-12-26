@@ -16,6 +16,7 @@ mod server;
 mod stream;
 mod transport;
 mod trust;
+mod tv;
 
 use std::sync::Arc;
 
@@ -162,7 +163,14 @@ pub fn run() {
                 let _ = handle.emit(PEERS_EVENT, snapshot);
             });
 
-            let server = LocalServer::start(hub.clone(), peers.clone());
+            // (v0.6.0) TVs na mesma rede: página /tv, aprovação com código e a TV como destino.
+            let tv = tv::TvService::new(stream.clone());
+            let handle = app.handle().clone();
+            tv.set_listener(move |snapshot| {
+                let _ = handle.emit(tv::TV_EVENT, snapshot);
+            });
+            let server = LocalServer::start_with_tv(hub.clone(), peers.clone(), Some(tv.clone()));
+            app.manage(tv);
             // Se a porta de descoberta estiver ocupada (outra cópia do app), a LAN Direta
             // por broadcast fica indisponível, mas a conexão pela Internet continua.
             if let Err(e) = DiscoveryResponder::start(DISCOVERY_PORT, peers.clone()) {
@@ -249,7 +257,11 @@ pub fn run() {
             stream::stream_clear_notice,
             stream::stream_touch_control,
             stream::stream_profile,
+            stream::stream_audio_apps,
             stream::touch_diag,
+            tv::tv_info,
+            tv::tv_decide,
+            tv::tv_disconnect,
             stream::ingest::capture_endpoint,
             pad_touch::hub_mobile_status,
             pad_touch::hub_mobile_set,

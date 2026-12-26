@@ -15,6 +15,7 @@ import { useFriend } from "../composables/useFriend";
 import StreamPanel from "../components/StreamPanel.vue";
 import StreamPlayer from "../components/StreamPlayer.vue";
 import StreamSetupDialog from "../components/StreamSetupDialog.vue";
+import TvPanel from "../components/TvPanel.vue";
 import { useStream } from "../composables/useStream";
 import ControllerView from "./ControllerView.vue";
 import DirectController from "../components/mobile/DirectController.vue";
@@ -207,10 +208,14 @@ onUnmounted(() => document.documentElement.classList.remove("is-streaming"));
       @open-access="refreshAccess(true)"
     />
 
+    <!-- (v0.6.0) TV na mesma rede: página /tv no navegador da TV. -->
+    <TvPanel :broadcasting="!!stream.snapshot.value?.outgoing" />
+
     <StreamSetupDialog
       ref="setup"
       :links="stream.snapshot.value?.links ?? []"
       :load-sources="stream.sources"
+      :load-audio-apps="stream.audioApps"
       @start="stream.start"
     />
 

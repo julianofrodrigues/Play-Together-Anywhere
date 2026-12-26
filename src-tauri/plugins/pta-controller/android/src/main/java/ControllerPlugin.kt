@@ -73,6 +73,11 @@ class CaptureArgs {
     var audio: Boolean = true
     /** Maior aresta da imagem, em pixels (0 = tamanho da tela). */
     var maxWidth: Int = 0
+    /**
+     * (v0.6.0) Apps cujo som NÃO vai para a transmissão (por exemplo, o Discord). Só valem os
+     * pacotes declarados em `<queries>` no AndroidManifest (o Android 11+ esconde os outros).
+     */
+    var excludePackages: Array<String>? = null
 }
 
 @InvokeArg
@@ -269,13 +274,15 @@ class ControllerPlugin(private val activity: Activity) : Plugin(activity), Input
         }
         // O consentimento vale para um único uso e precisa chegar ao serviço agora.
         val args = captureArgs ?: CaptureArgs()
-        ScreenCaptureService.start(activity, result.resultCode, data, captureAudio, args.maxWidth) { r ->
+        val exclude = ScreenCaptureService.safePackages(args.excludePackages)
+        ScreenCaptureService.start(activity, result.resultCode, data, captureAudio, args.maxWidth, exclude) { r ->
             main.post {
                 r.onSuccess {
                     val ret = JSObject()
                     ret.put("width", it.width)
                     ret.put("height", it.height)
                     ret.put("audio", it.audio)
+                    ret.put("excluded", it.excluded)
                     invoke.resolve(ret)
                 }.onFailure { invoke.reject(it.message ?: "Não foi possível iniciar a captura de tela.") }
             }

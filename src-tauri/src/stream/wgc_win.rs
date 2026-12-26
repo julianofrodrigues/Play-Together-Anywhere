@@ -113,6 +113,7 @@ fn describe(h: HWND) -> Option<WindowInfo> {
             width: w,
             height: hgt,
             minimized,
+            pid,
         })
     }
 }

@@ -24,6 +24,8 @@ export interface CaptureResult {
   height: number;
   /** O som interno foi capturado (Android 10+ com permissão; no iOS, o som do app). */
   audio: boolean;
+  /** (v0.6.0) Quantos apps de conversa instalados tiveram o som tirado (Android). */
+  excluded?: number;
 }
 
 export interface AccessState {
@@ -61,7 +63,7 @@ export const canCaptureDevice: boolean = isMobile;
  * começa; no iOS abre o seletor de transmissão (o usuário toca em "Iniciar transmissão").
  * `maxWidth` limita a maior aresta da imagem (0 = tamanho da tela).
  */
-export async function startDeviceCapture(maxWidth = 0, audio = true): Promise<CaptureResult> {
+export async function startDeviceCapture(maxWidth = 0, audio = true, excludePackages: string[] = []): Promise<CaptureResult> {
   if (!isMobile) throw new Error("Só um celular transmite a tela dele.");
   captureNotice.value = null;
   try {
@@ -73,11 +75,15 @@ export async function startDeviceCapture(maxWidth = 0, audio = true): Promise<Ca
     } else {
       // Prazo: sem ele, um pedido perdido no Android deixava a transmissão em "Preparando…" para sempre.
       result = await Promise.race([
-        invoke<CaptureResult>(`${CMD}capture`, { on: true, audio, maxWidth }),
+        // (v0.6.0) `excludePackages`: apps de conversa fora do som (Android `excludeUid`).
+        invoke<CaptureResult>(`${CMD}capture`, { on: true, audio, maxWidth, excludePackages }),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error("A captura de tela não começou em 60 s. Tente transmitir de novo.")), CAPTURE_TIMEOUT_MS),
         ),
       ]);
+    }
+    if (audio && result.audio && excludePackages.length && result.excluded) {
+      captureNotice.value = `Som: ${result.excluded} app(s) de conversa ficaram fora da transmissão. Chamadas de voz nunca vão.`;
     }
     if (audio && !result.audio) {
       captureNotice.value = "Transmitindo sem som: o som interno precisa do Android 10 ou mais novo e da permissão de gravação.";

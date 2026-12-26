@@ -322,7 +322,11 @@ pub fn video(data: &[u8], pts_us: i64, key: bool) -> bool {
         (a.up)(MediaUpdate::Live { encoder: encoder_name().into(), hardware: true, width, height });
     }
     match a.tx.try_send(Item::Video(data.to_vec(), duration)) {
-        Ok(()) => true,
+        Ok(()) => {
+            // (v0.6.0) A TV pela rota MSE recebe o mesmo quadro.
+            a.media.taps.publish_video(data, duration, key);
+            true
+        }
         Err(TrySendError::Full(_)) => {
             // A rede não acompanha: descartar um quadro quebra os seguintes até o próximo quadro-chave.
             a.need_key.store(true, Ordering::Relaxed);
@@ -372,6 +376,7 @@ pub fn audio_pcm(bytes: &[u8]) -> bool {
     while st.pcm.len() >= frame {
         let mut packet = [0u8; MAX_PACKET];
         let chunk: Vec<f32> = st.pcm.drain(..frame).collect();
+        a.media.taps.publish_pcm(&chunk);
         if let Ok(n) = st.enc.encode(&chunk, &mut packet) {
             // Fila cheia: o pacote de áudio é descartado (imagem e som seguem em tempo real).
             sent &= a.tx.try_send(Item::Audio(packet[..n].to_vec())).is_ok();

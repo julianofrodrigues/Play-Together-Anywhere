@@ -32,6 +32,7 @@ use crate::gamepad::PadKind;
 use crate::peers::PeerService;
 use crate::protocol::InputPacket;
 use crate::transport::{from_axum, Channel, Frame};
+use crate::tv::TvService;
 use tokio::time::Instant;
 
 const PORT_RANGE: std::ops::RangeInclusive<u16> = 47800..=47809;
@@ -65,7 +66,14 @@ pub struct LocalServer {
 struct AppState {
     hub: Arc<Hub>,
     peers: Arc<PeerService>,
+    /// (v0.6.0) Pedidos e sessões das TVs (`/tv/ws`). `None` nos testes antigos.
+    tv: Option<Arc<TvService>>,
 }
+
+/// (v0.6.0) Página da TV (`/tv`): ES5, sem dependências, para navegadores de TV antigos também.
+const TV_HTML: &str = include_str!("../tv/index.html");
+const TV_JS: &str = include_str!("../tv/tv.js");
+const TV_CSS: &str = include_str!("../tv/tv.css");
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,7 +126,13 @@ pub fn lan_hosts() -> Vec<String> {
 }
 
 impl LocalServer {
+    #[cfg(test)]
     pub fn start(hub: Arc<Hub>, peers: Arc<PeerService>) -> Self {
+        Self::start_with_tv(hub, peers, None)
+    }
+
+    /// (v0.6.0) Com o serviço das TVs (`/tv`).
+    pub fn start_with_tv(hub: Arc<Hub>, peers: Arc<PeerService>, tv: Option<Arc<TvService>>) -> Self {
         let listener = match bind().and_then(|l| l.set_nonblocking(true).map(|_| l)) {
             Ok(l) => l,
             Err(e) => return Self { port: None, start_error: Some(format!("Falha ao iniciar: {e}")), hub },
@@ -127,7 +141,7 @@ impl LocalServer {
         if let Some(p) = port {
             peers.set_port(p);
         }
-        let app = router(AppState { hub: hub.clone(), peers });
+        let app = router(AppState { hub: hub.clone(), peers, tv });
         thread::Builder::new()
             .name("lan-server".into())
             .spawn(move || {
@@ -150,7 +164,6 @@ impl LocalServer {
         Self { port, start_error: None, hub }
     }
 
-    #[cfg(test)]
     pub fn port(&self) -> Option<u16> {
         self.port
     }
@@ -203,7 +216,50 @@ fn router(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/ws", get(ws_upgrade))
         .route("/peer", get(peer_upgrade))
+        // (v0.6.0) TV na mesma rede.
+        .route("/tv", get(tv_page))
+        .route("/tv/", get(tv_page))
+        .route("/tv.js", get(|| async { asset(TV_JS, "text/javascript; charset=utf-8") }))
+        .route("/tv.css", get(|| async { asset(TV_CSS, "text/css; charset=utf-8") }))
+        .route("/tv/ws", get(tv_upgrade))
         .with_state(state)
+}
+
+/// (v0.6.0) Página da TV. O vídeo da rota MSE usa um endereço `blob:`, e o WebSocket volta
+/// para este mesmo servidor.
+async fn tv_page(headers: HeaderMap) -> Response {
+    let ws = safe_host(&headers).map(|h| format!(" ws://{h}")).unwrap_or_default();
+    let csp = format!(
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; \
+         connect-src 'self'{ws}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    );
+    let mut resp = asset(TV_HTML, "text/html; charset=utf-8");
+    let h = resp.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&csp) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    resp
+}
+
+/// (v0.6.0) WebSocket da TV: só da rede local (ou deste PC) e da mesma origem.
+async fn tv_upgrade(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxState(AppState { tv, .. }): AxState<AppState>,
+) -> Response {
+    let Some(tv) = tv else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !is_local_or_private(addr.ip()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let ip = addr.ip();
+    ws.max_message_size(crate::tv::MAX_TV_MESSAGE)
+        .max_frame_size(crate::tv::MAX_TV_MESSAGE)
+        .on_upgrade(move |socket| tv.session(socket, ip))
 }
 
 fn asset(body: &'static str, content_type: &'static str) -> Response {

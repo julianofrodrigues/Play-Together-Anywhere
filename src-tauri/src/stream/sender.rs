@@ -148,9 +148,18 @@ pub struct InputRouter {
     pads: Mutex<Vec<PadConn>>,
     /// Última sequência aplicada de cada manete (descarta pacotes que chegam fora de ordem).
     last_seq: Mutex<[Option<u16>; MAX_VIEWER_PADS]>,
+    /// (v0.6.0) Quem assiste é uma TV: nenhuma mensagem do canal "input" vira controle.
+    disabled: bool,
 }
 
 impl InputRouter {
+    /// (v0.6.0) Roteador que descarta tudo (TVs só assistem).
+    pub fn disabled(hub: Arc<Hub>) -> Self {
+        let mut r = Self::new(hub, "TV", "tv", LinkKind::Lan, None);
+        r.disabled = true;
+        r
+    }
+
     pub fn new(hub: Arc<Hub>, viewer_name: &str, viewer_key: &str, link: LinkKind, existing: Option<u64>) -> Self {
         let key: String = viewer_key.chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
         let existing = existing.and_then(|conn| hub.client_of(conn));
@@ -162,12 +171,13 @@ impl InputRouter {
             existing,
             pads: Mutex::new((0..MAX_VIEWER_PADS).map(|_| PadConn::Free).collect()),
             last_seq: Mutex::new([None; MAX_VIEWER_PADS]),
+            disabled: false,
         }
     }
 
     /// Aplica uma mensagem do canal "input". Mensagens fora do formato são ignoradas.
     pub fn apply(&self, msg: &[u8]) {
-        if msg.len() != PACKET_LEN + 1 || msg[0] as usize >= MAX_VIEWER_PADS {
+        if self.disabled || msg.len() != PACKET_LEN + 1 || msg[0] as usize >= MAX_VIEWER_PADS {
             return;
         }
         let idx = msg[0] as usize;

@@ -287,6 +287,12 @@ O codificador é um só para todos os que assistem, então o pedido mais baixo v
 - Vale a menor largura entre todos, nunca acima da largura da rota (2560 px na LAN, 1920 px na Internet). Se a imagem de origem passar dela, é reduzida pela metade (`media::capture_scale`).
 - Não existe pedido em texto para a taxa automática: ela só vem dos relatórios RTCP da própria conexão.
 
+## (v0.6.0) TV na mesma rede (`/tv/ws`)
+
+A página da TV fala com o PC por um WebSocket próprio (`GET /tv/ws`, só da rede local e da mesma origem). Depois de aprovada, ela recebe as mesmas mensagens de transmissão dos amigos (`streamOffer`, `streamStop`) e responde com `streamAnswer`, `streamLeave` e `streamJoin`. Mensagens novas: `hello`, `code`, `approved`, `rejected`, `kicked`, `route`, `mseInit` e a mídia binária da rota MSE. A tabela completa está em [tv.md](tv.md#protocolo-da-página-tvws).
+
+Para os amigos nada mudou: o `stream_start` ganhou o argumento opcional `audio` (de onde vem o som, [som.md](som.md)), que fica só no aparelho que transmite.
+
 ## Como alterar o protocolo
 
 1. Aumente `PROTOCOL_VERSION` em `protocol.rs` e `controller.js` se o layout mudar de forma incompatível. Dar significado a um bit que antes era ignorado é compatível: a v0.2.1 fez isso com o Home e o D-Input e manteve a versão `0x01`.

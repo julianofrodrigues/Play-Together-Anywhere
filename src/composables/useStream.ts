@@ -1,7 +1,7 @@
 import { onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { CaptureSource, RouteProfile, StreamSnapshot, StreamSources } from "../types";
+import type { AudioChoice, CaptureSource, RouteProfile, StreamSnapshot, StreamSources } from "../types";
 import { startDeviceCapture, stopDeviceCapture } from "./useScreenCapture";
 
 /** Mesmo nome de `STREAM_EVENT` em src-tauri/src/lib.rs. */
@@ -66,13 +66,19 @@ export function useStream() {
   }
 
   const sources = () => invoke<StreamSources>("stream_sources");
-  const start = (source: CaptureSource, linkIds: number[]) =>
+  /** (v0.6.0) Apps abertos com janela, para "Som de outro app". */
+  const audioApps = () => invoke<string[]>("stream_audio_apps");
+  /**
+   * (v0.6.0) `audio`: de onde vem o som no PC (só a janela, outro app, o PC sem alguns apps, ou
+   * tudo). `mobileExclude`: pacotes Android cujo som fica fora (celular como transmissor).
+   */
+  const start = (source: CaptureSource, linkIds: number[], audio?: AudioChoice | null, mobileExclude: string[] = []) =>
     run(async () => {
       // (v0.5.5) Tela do celular: o sistema pede o consentimento ANTES de a transmissão existir,
       // e a captura só é desligada de novo se a transmissão não puder começar.
-      if (source.kind === "device") await startDeviceCapture(0, true);
+      if (source.kind === "device") await startDeviceCapture(0, true, mobileExclude);
       try {
-        await invoke("stream_start", { source, linkIds });
+        await invoke("stream_start", { source, linkIds, audio: source.kind === "device" ? null : (audio ?? null) });
       } catch (e) {
         if (source.kind === "device") await stopDeviceCapture();
         throw e;
@@ -99,6 +105,7 @@ export function useStream() {
     error,
     busy,
     sources,
+    audioApps,
     start,
     invite,
     stop,

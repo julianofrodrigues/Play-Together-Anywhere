@@ -1,5 +1,57 @@
 # Histórico
 
+## v0.6.0: som só da janela, sem o Discord, e a TV pelo navegador
+
+Versão `0.6.0` nos arquivos do projeto (`package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, plugin `pta-controller`). Muda o Rust (PC e app), a interface, o plugin Android e acrescenta a página da TV. O protocolo entre aparelhos não mudou: versões 0.5.x conversam com a 0.6.0. As novidades valem no aparelho que **transmite**.
+
+### Pedido
+
+1. Quem transmite e conversa pelo Discord mandava a voz dos amigos de volta para eles (o PC capturava todo o som do sistema). Pedido: mandar só o som da janela transmitida; na tela inteira, não precisa.
+2. Transmitir para a TV da casa na mesma rede, sem Miracast, por uma página fácil de digitar no navegador da TV, com o menor atraso possível, funcionando em TVs novas e antigas (o app escolhe a melhor rota).
+3. Valer no celular também, documentar tudo e testar, principalmente a segurança.
+
+### O que foi feito
+
+**Som** ([som.md](som.md)):
+- Etapa **3. Som** em **📺 Transmitir**: 🎯 só o som da janela (padrão numa janela), 🎮 som de outro app, 🔇 som do PC sem alguns apps (padrão na tela inteira, lista editável com `Discord.exe`) e 🔊 som do PC inteiro.
+- Captura por *process loopback* do Windows (`audio_win.rs`), sem driver, a partir do Windows 10 2004. Sem suporte, a transmissão fica muda e avisa, em vez de mandar o som de tudo.
+- Android: **Tirar do som os apps de conversa** (Discord, WhatsApp, Telegram, Skype, Zoom, Teams), por `excludeUid`.
+
+**TV** ([tv.md](tv.md)):
+- Página `http://<ip-do-PC>:47800/tv`, painel **📺 TV** no app com o endereço, o cartão **Aceitar/Recusar** com código de 4 dígitos e a lista de TVs.
+- Duas rotas escolhidas pela página: WebRTC (H.264 + Opus) e compatível (fMP4 + AAC por MSE). Troca sozinha para a compatível se o WebRTC não mostrar imagem em 8 s.
+- A TV aprovada aparece em **Para quem** como um amigo. Pode assistir sozinha. Se a transmissão já estiver no ar, entra sozinha ao ser aceita.
+
+**Inviável ou fora do escopo:**
+- **Separar "som do PC" de "som recebido pela rede":** o Windows não tem essa informação. A saída foi escolher o app.
+- **Miracast de verdade:** exige Wi-Fi Direct e a pilha do Windows, que só transmite a tela inteira com o som dela. A página da TV cobre o caso.
+- **Excluir vários apps ao mesmo tempo no PC:** o Windows exclui uma árvore de processos por captura. O PC exclui o primeiro app aberto da lista.
+- **Rota HLS para navegadores sem WebRTC e sem MSE:** 2 a 6 s de atraso. Ficou de fora.
+- **Som na rota MSE com o celular transmitindo:** o celular não tem o codificador AAC do Windows. A rota WebRTC leva som normalmente.
+
+### Bug encontrado nos testes
+
+O primeiro `cargo test` parou com `STATUS_HEAP_CORRUPTION` no teste do *process loopback*. Isolando passo a passo, a memória já estava corrompida logo depois da ativação (`ActivateAudioInterfaceAsync`), antes do `Initialize`, com qualquer processo como alvo. Causa: o Windows libera o bloco de parâmetros da ativação (`pBlobData` do `PROPVARIANT`), e ele apontava para a pilha. Corrigido pondo os parâmetros num bloco do heap do COM (`CoTaskMemAlloc`), que o app nunca libera por conta própria. Depois da correção, o teste abre a captura incluindo e excluindo, no próprio processo e em outro, e captura 300 ms sem erro. De quebra, o cliente de áudio passou a ser liberado antes do evento dele, e o `IAgileObject` repetido saiu do `#[implement]` (o windows-rs já faz o objeto ágil).
+
+### Segurança revisada
+
+- TV: só rede local e mesma origem no `/tv/ws`; código nos dois lados; limites de pedidos (3, um por endereço, 2 min) e de TVs (4); TV só assiste (ofertas, "parar", manetes e mouse dela são descartados); nome limpo; token de retomada de 256 bits guardado só como SHA-256, comparado sem atalho de tempo, apagado ao desconectar; CSP da página sem script inline; mensagens de até 80 KB.
+- Som: nomes de app validados no Rust (só o nome do executável, sem caminho nem caracteres de controle, até 8 na lista); o plugin Android aceita só nomes de pacote válidos (até 16) e não pede a permissão de ver todos os apps.
+- **Risco aceito e documentado:** na rota MSE, a mídia vai sem criptografia na rede local.
+
+### Build
+
+- **APKs de release** (`scripts\build-apk.ps1 -Targets aarch64,armv7`): `Play-Together-Anywhere_0.6.0_arm64-v8a.apk` (28,8 MB) e `Play-Together-Anywhere_0.6.0_armeabi-v7a.apk` (22,8 MB), assinados e conferidos, em `release\v0.6.0\android\` com `SHA256SUMS.txt`.
+- **Instaladores do PC:** gerados pelo usuário (`npm run tauri build` e, para o pacote de release, `scripts\package-release.ps1`).
+- Testes desta versão: [testes.md](testes.md#v060-som-por-app-tv-pelo-navegador).
+
+### O que falta confirmar num aparelho
+
+1. **Som só da janela:** transmita um jogo em janela com o Discord numa chamada. Quem assiste ouve o jogo e não ouve a chamada. Troque para **Som do PC inteiro** e confira que a chamada volta (é o comportamento antigo).
+2. **Tela inteira sem o Discord:** transmita a tela inteira com **Som do PC sem alguns apps** e o Discord aberto; feche e abra o Discord durante a transmissão (em até 2 s ele volta a ser excluído).
+3. **TV LG:** abra o endereço do painel **📺 TV** no navegador da TV, aceite o código, transmita só para a TV. Veja a linha de diagnóstico da página (rota, resolução). Teste também `?modo=mse`.
+4. **Android:** transmita a tela do celular com o Discord aberto e a opção de apps de conversa marcada.
+
 ## v0.5.8: voltar à sala com o controle da tela funcionando, diagnóstico do Remote Play e perfil para aparelho leve
 
 Versão `0.5.8` nos mesmos arquivos da 0.5.7. Muda o Rust (PC e app) e a interface do Remote Play. O protocolo não mudou: versões 0.5.x conversam com a 0.5.8, mas a correção do controle vale só com **o PC que transmite** na 0.5.8.

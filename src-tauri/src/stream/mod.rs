@@ -18,6 +18,9 @@
 //!    a transmissão durar. Quem transmite encerra para todos com `streamStop`.
 
 #[cfg(windows)]
+mod aac_win;
+pub mod audio_target;
+#[cfg(windows)]
 mod audio_win;
 #[cfg(windows)]
 mod capture_win;
@@ -25,9 +28,11 @@ pub mod congestion;
 pub mod convert;
 #[cfg(windows)]
 mod encoder_win;
+pub mod fmp4;
 pub mod ingest;
 pub mod mailbox;
 pub mod media;
+pub mod mse;
 pub mod opus;
 pub mod pacer;
 pub mod sender;
@@ -116,6 +121,9 @@ pub struct WindowInfo {
     pub height: u32,
     /// Janela minimizada: não manda imagem até ser restaurada.
     pub minimized: bool,
+    /// (v0.6.0) Processo dono da janela (para capturar só o som dele). Não vai para a interface.
+    #[serde(skip)]
+    pub pid: u32,
 }
 
 /// O que dá para escolher em "Transmitir".
@@ -136,6 +144,37 @@ fn list_sources() -> SourceList {
 #[cfg(not(windows))]
 fn list_sources() -> SourceList {
     SourceList { can_capture_windows: false, windows: Vec::new() }
+}
+
+/// (v0.6.0) Resolve a escolha de som em um plano para a thread do áudio: o processo da janela,
+/// o processo mais alto de um app aberto, ou a lista de exclusão.
+fn audio_plan(source: CaptureSource, choice: Option<audio_target::AudioChoice>) -> Result<audio_target::AudioPlan, String> {
+    use audio_target::{AudioChoice, AudioPlan};
+    if source == CaptureSource::Device {
+        // O celular captura o próprio som no código nativo (Android: excludeUid).
+        return Ok(AudioPlan::None);
+    }
+    let window = matches!(source, CaptureSource::Window { .. });
+    let choice = choice.unwrap_or_else(|| AudioChoice::default_for(window)).validated(window)?;
+    match choice {
+        AudioChoice::System => Ok(AudioPlan::System),
+        AudioChoice::Exclude { apps } => Ok(AudioPlan::Exclude { apps }),
+        #[cfg(windows)]
+        AudioChoice::Window => {
+            let CaptureSource::Window { id } = source else { unreachable!("conferido em validated") };
+            let w = wgc_win::find_window(id).ok_or("A janela escolhida não está mais aberta. Atualize a lista.")?;
+            let pid = audio_target::root_of(&audio_win::processes(), w.pid);
+            let name = if w.process.is_empty() { w.title.clone() } else { w.process.clone() };
+            Ok(AudioPlan::Include { pid, name })
+        }
+        #[cfg(windows)]
+        AudioChoice::App { exe } => {
+            let pid = audio_target::find_app(&audio_win::processes(), &exe).ok_or_else(|| format!("O app {exe} não está aberto."))?;
+            Ok(AudioPlan::Include { pid, name: exe })
+        }
+        #[cfg(not(windows))]
+        AudioChoice::Window | AudioChoice::App { .. } => Err("O som de um app só pode ser escolhido no Windows.".into()),
+    }
 }
 
 /// Nome mostrado para a fonte; também confere que a janela ainda existe.
@@ -171,6 +210,48 @@ struct Link {
     tx: UnboundedSender<Frame>,
     /// Slot que o par já ocupa neste PC (amigo conectado à sala).
     hub_conn: Option<u64>,
+    /// (v0.6.0) O par é uma TV (página `/tv`, aprovada pelo dono deste PC). Uma TV só assiste:
+    /// não transmite, não manda manete nem mouse.
+    tv: Option<TvLink>,
+}
+
+/// (v0.6.0) Como a TV recebe a transmissão.
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TvRoute {
+    /// WebRTC (H.264 + Opus), como os amigos: o menor atraso.
+    Webrtc,
+    /// fMP4 pelo WebSocket da página (`mse.rs`): para navegadores sem WebRTC.
+    Mse,
+}
+
+#[derive(Clone)]
+pub struct TvLink {
+    pub out: mse::TvOut,
+    pub route: TvRoute,
+}
+
+/// (v0.6.0) Conexão de quem assiste: WebRTC (amigos e TVs novas) ou MSE (TVs antigas).
+#[derive(Clone)]
+enum Conn {
+    Rtc(Arc<ViewerConn>),
+    Mse(Arc<mse::MseViewer>),
+}
+
+impl Conn {
+    async fn stop(&self) {
+        match self {
+            Conn::Rtc(c) => c.stop().await,
+            Conn::Mse(m) => m.stop(),
+        }
+    }
+
+    fn rtc(&self) -> Option<&Arc<ViewerConn>> {
+        match self {
+            Conn::Rtc(c) => Some(c),
+            Conn::Mse(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -229,6 +310,10 @@ pub struct OutgoingView {
     pub touch_control: bool,
     /// (v0.5.5) Qualidade: automática, rede local ou Internet.
     pub profile: RouteProfile,
+    /// (v0.6.0) De onde vem o som ("Só o som de Jogo.exe", "Som do PC sem Discord.exe").
+    pub audio: String,
+    /// (v0.6.0) Estado atual do som (app excluído encontrado, sem som e por quê).
+    pub audio_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -263,6 +348,8 @@ pub struct LinkView {
     pub fingerprint: String,
     pub route: LinkKind,
     pub role: Role,
+    /// (v0.6.0) É uma TV, e por qual rota ela recebe (`None` = amigo).
+    pub tv: Option<TvRoute>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -300,7 +387,7 @@ pub struct ViewerOffer {
 
 struct Viewer {
     phase: ViewerPhase,
-    conn: Option<Arc<ViewerConn>>,
+    conn: Option<Conn>,
     /// Muda a cada conexão nova; eventos de conexões antigas são ignorados.
     gen: u64,
     note: Option<String>,
@@ -354,6 +441,9 @@ struct Broadcast {
     device: bool,
     /// (v0.5.5) Qualidade escolhida pelo dono (automática, rede local ou Internet).
     profile: RouteProfile,
+    /// (v0.6.0) De onde vem o som e o estado atual dele.
+    audio: String,
+    audio_note: Option<String>,
 }
 
 impl Broadcast {
@@ -437,7 +527,7 @@ fn short(reason: &str) -> String {
     reason.chars().take(200).collect()
 }
 
-fn stop_later(conns: Vec<Arc<ViewerConn>>) {
+fn stop_later(conns: Vec<Conn>) {
     if conns.is_empty() {
         return;
     }
@@ -527,7 +617,7 @@ impl StreamService {
         let conns = {
             let mut st = self.lock();
             let b = st.broadcast.as_ref().filter(|b| b.device).ok_or("Só dá para liberar o mouse transmitindo a tela do celular.")?;
-            let conns: Vec<Arc<ViewerConn>> = b.viewers.values().filter_map(|v| v.conn.clone()).collect();
+            let conns: Vec<Arc<ViewerConn>> = b.viewers.values().filter_map(|v| v.conn.as_ref().and_then(Conn::rtc).cloned()).collect();
             st.touch_control = on;
             conns
         };
@@ -550,7 +640,9 @@ impl StreamService {
     fn on_pointer(&self, sid: u32, link_id: u64, gen: u64, ev: touch::PointerEvent) {
         let allowed = {
             let st = self.lock();
+            // (v0.6.0) Uma TV nunca toca a tela.
             st.touch_control
+                && !st.links.get(&link_id).is_some_and(|l| l.tv.is_some())
                 && st
                     .broadcast
                     .as_ref()
@@ -601,7 +693,14 @@ impl StreamService {
             links: st
                 .links
                 .iter()
-                .map(|(&id, l)| LinkView { id, peer: l.peer.display(), fingerprint: l.peer.fingerprint(), route: l.route, role: l.role })
+                .map(|(&id, l)| LinkView {
+                    id,
+                    peer: l.peer.display(),
+                    fingerprint: l.peer.fingerprint(),
+                    route: l.route,
+                    role: l.role,
+                    tv: l.tv.as_ref().map(|t| t.route),
+                })
                 .collect(),
             outgoing: st.broadcast.as_ref().map(|b| OutgoingView {
                 sid: b.sid,
@@ -633,6 +732,8 @@ impl StreamService {
                 device: b.device,
                 touch_control: b.device && st.touch_control,
                 profile: b.profile,
+                audio: b.audio.clone(),
+                audio_note: b.audio_note.clone(),
             }),
             incoming: st.incoming.as_ref().and_then(|i| {
                 let (peer, route) = peer_of(&i.link_id)?;
@@ -665,11 +766,58 @@ impl StreamService {
 
     /// Registra uma sessão autenticada. A transmissão só é possível enquanto o guard existir.
     pub fn register(self: &Arc<Self>, peer: PeerId, route: LinkKind, role: Role, tx: UnboundedSender<Frame>, hub_conn: Option<u64>) -> LinkGuard {
+        self.register_link(peer, route, role, tx, hub_conn, None)
+    }
+
+    /// (v0.6.0) Registra uma TV já aprovada pelo dono deste PC (`tv.rs`). Ela aparece na lista
+    /// "Para quem" da transmissão. Se houver uma transmissão em andamento, a TV já é convidada
+    /// (aprovar a TV é a decisão de deixá-la assistir).
+    pub fn register_tv(self: &Arc<Self>, peer: PeerId, tv: TvLink) -> LinkGuard {
+        let tx = tv.out.tx.clone();
+        let guard = self.register_link(peer, LinkKind::Lan, Role::Host, tx, None, Some(tv));
+        let sid = self.lock().broadcast.as_ref().map(|b| b.sid);
+        if let Some(sid) = sid {
+            let (me, id) = (self.clone(), guard.id);
+            tauri::async_runtime::spawn(async move {
+                let _ = me.invite_inner(sid, id).await;
+            });
+        }
+        guard
+    }
+
+    /// (v0.6.0) A TV trocou de rota (o WebRTC não mostrou imagem): se ela está na transmissão,
+    /// recebe uma conexão nova pela rota nova.
+    pub fn set_tv_route(self: &Arc<Self>, link_id: u64, route: TvRoute) {
+        let sid = self.mutate(|st| {
+            let tv = st.links.get_mut(&link_id)?.tv.as_mut()?;
+            if tv.route == route {
+                return None;
+            }
+            tv.route = route;
+            st.broadcast.as_ref().filter(|b| b.viewers.get(&link_id).is_some_and(|v| v.active())).map(|b| b.sid)
+        });
+        if let Some(sid) = sid {
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = me.invite_inner(sid, link_id).await;
+            });
+        }
+    }
+
+    fn register_link(
+        self: &Arc<Self>,
+        peer: PeerId,
+        route: LinkKind,
+        role: Role,
+        tx: UnboundedSender<Frame>,
+        hub_conn: Option<u64>,
+        tv: Option<TvLink>,
+    ) -> LinkGuard {
         let key = peer.public_key.clone();
         let (id, rejoin_sid) = self.mutate(|st| {
             let id = st.next_link;
             st.next_link += 1;
-            st.links.insert(id, Link { peer, route, role, tx, hub_conn });
+            st.links.insert(id, Link { peer, route, role, tx, hub_conn, tv });
             // (v0.4.3) Amigo que assistia e perdeu a conexão: volta a ser convidado sozinho.
             let rejoin = st.broadcast.as_mut().and_then(|b| b.away.remove(&key).then_some(b.sid));
             (id, rejoin)
@@ -748,6 +896,12 @@ impl StreamService {
     }
 
     pub fn on_message(&self, link_id: u64, m: Msg) -> bool {
+        // (v0.6.0) Uma TV só responde a ofertas, sai e volta: nunca transmite para este aparelho
+        // nem encerra a transmissão dele.
+        let is_tv = self.lock().links.get(&link_id).is_some_and(|l| l.tv.is_some());
+        if is_tv && matches!(m, Msg::StreamOffer { .. } | Msg::StreamStop { .. }) {
+            return true;
+        }
         match m {
             Msg::StreamOffer { sid, sdp } => self.on_offer(link_id, sid, sdp),
             Msg::StreamAnswer { sid, sdp } => self.on_answer(link_id, sid, sdp),
@@ -768,8 +922,14 @@ impl StreamService {
         list_sources()
     }
 
-    /// Começa a transmitir `source` para os amigos `link_ids`.
+    /// Começa a transmitir `source` para os amigos `link_ids`, com o som padrão da fonte (só o da
+    /// janela, ou o do PC inteiro na tela inteira).
     pub async fn start(&self, source: CaptureSource, link_ids: Vec<u64>) -> Result<(), String> {
+        self.start_with_audio(source, link_ids, None).await
+    }
+
+    /// (v0.6.0) Igual a `start`, escolhendo de onde vem o som (`audio_target.rs`).
+    pub async fn start_with_audio(&self, source: CaptureSource, link_ids: Vec<u64>, audio: Option<audio_target::AudioChoice>) -> Result<(), String> {
         if !(cfg!(windows) || CAN_SEND_DEVICE) {
             return Err("A transmissão de tela só funciona no Windows e no celular.".into());
         }
@@ -783,6 +943,10 @@ impl StreamService {
             return Err(format!("Dá para transmitir para no máximo {MAX_VIEWERS} amigos ao mesmo tempo."));
         }
         let label = source_label(source)?;
+        // (v0.6.0) O som é resolvido antes: um app que não está aberto recusa a transmissão na
+        // hora, em vez de começar mudo.
+        let plan = audio_plan(source, audio)?;
+        let audio_label = audio_target::plan_label(&plan);
         let (sid, media) = {
             let mut st = self.lock();
             if st.broadcast.is_some() {
@@ -791,6 +955,7 @@ impl StreamService {
             let routes: Vec<LinkKind> =
                 ids.iter().map(|id| st.links.get(id).map(|l| l.route)).collect::<Option<_>>().ok_or("Um dos amigos não está mais conectado.")?;
             let media = MediaPipeline::new(SendParams::for_routes(routes));
+            media.set_audio_plan(plan);
             let sid = st.next_sid;
             st.next_sid = st.next_sid.wrapping_add(1).max(1);
             st.broadcast = Some(Broadcast {
@@ -806,6 +971,8 @@ impl StreamService {
                 away: BTreeSet::new(),
                 device: source == CaptureSource::Device,
                 profile: RouteProfile::Auto,
+                audio: audio_label,
+                audio_note: None,
             });
             // (v0.5.5) Controle pelo mouse: sempre desligado numa transmissão nova.
             st.touch_control = false;
@@ -851,10 +1018,10 @@ impl StreamService {
 
     /// Cria (ou recria) a conexão de um amigo e manda a oferta.
     async fn invite_inner(&self, sid: u32, link_id: u64) -> Result<(), String> {
-        let (media, peer, route, hub_conn, gen, old) = {
+        let (media, peer, route, hub_conn, gen, old, tv) = {
             let mut st = self.lock();
             let link = st.links.get(&link_id).ok_or("Este amigo não está mais conectado.")?;
-            let (peer, route, hub_conn) = (link.peer.clone(), link.route, link.hub_conn);
+            let (peer, route, hub_conn, tv) = (link.peer.clone(), link.route, link.hub_conn, link.tv.clone());
             let b = st.broadcast.as_mut().filter(|b| b.sid == sid).ok_or("A transmissão terminou.")?;
             let gen = b.next_gen;
             b.next_gen += 1;
@@ -866,18 +1033,42 @@ impl StreamService {
             }
             // (v0.5.3) Conexão nova começa sem limite (o celular manda o dele de novo ao conectar).
             b.apply_bitrate();
-            (b.media.clone(), peer, route, hub_conn, gen, old)
+            (b.media.clone(), peer, route, hub_conn, gen, old, tv)
         };
         stop_later(old.into_iter().collect());
         self.publish();
 
-        let inputs = InputRouter::new(self.hub.clone(), &peer.display(), &peer.public_key, route, hub_conn);
         let me = self.me.clone();
         let on_event = Arc::new(move |ev: ViewerEvent| {
             if let Some(me) = me.upgrade() {
                 me.on_viewer_event(sid, link_id, gen, ev);
             }
         });
+        // (v0.6.0) TV pela rota MSE: a mídia vai pelo WebSocket da página, sem oferta WebRTC.
+        if let Some(TvLink { out, route: TvRoute::Mse }) = &tv {
+            let viewer = mse::MseViewer::start(media, out.clone(), on_event);
+            let kept = self.mutate(|st| {
+                match st.broadcast.as_mut().filter(|b| b.sid == sid).and_then(|b| b.viewers.get_mut(&link_id)) {
+                    Some(v) if v.gen == gen => {
+                        v.conn = Some(Conn::Mse(viewer.clone()));
+                        v.phase = ViewerPhase::Connecting;
+                        true
+                    }
+                    _ => false,
+                }
+            });
+            if !kept {
+                viewer.stop();
+                return Err("A transmissão foi cancelada.".into());
+            }
+            return Ok(());
+        }
+        // (v0.6.0) Uma TV não manda manete: o canal "input" dela não chega ao Hub.
+        let inputs = if tv.is_some() {
+            InputRouter::disabled(self.hub.clone())
+        } else {
+            InputRouter::new(self.hub.clone(), &peer.display(), &peer.public_key, route, hub_conn)
+        };
         let conn = match ViewerConn::new(&self.net_config(), &media, inputs, on_event).await {
             Ok(c) => Arc::new(c),
             Err(e) => {
@@ -892,7 +1083,7 @@ impl StreamService {
             let tx = st.links.get(&link_id).map(|l| l.tx.clone());
             match (st.broadcast.as_mut().filter(|b| b.sid == sid).and_then(|b| b.viewers.get_mut(&link_id)), tx) {
                 (Some(v), Some(tx)) if v.gen == gen => {
-                    v.conn = Some(conn.clone());
+                    v.conn = Some(Conn::Rtc(conn.clone()));
                     Some(tx)
                 }
                 _ => None,
@@ -913,7 +1104,7 @@ impl StreamService {
         Ok(())
     }
 
-    fn set_viewer(&self, sid: u32, link_id: u64, gen: u64, phase: ViewerPhase, note: Option<String>) -> Option<Arc<ViewerConn>> {
+    fn set_viewer(&self, sid: u32, link_id: u64, gen: u64, phase: ViewerPhase, note: Option<String>) -> Option<Conn> {
         self.mutate(|st| {
             let b = st.broadcast.as_mut().filter(|b| b.sid == sid)?;
             let v = b.viewers.get_mut(&link_id).filter(|v| v.gen == gen)?;
@@ -1054,7 +1245,7 @@ impl StreamService {
                 return None;
             }
             v.phase = ViewerPhase::Connecting;
-            v.conn.clone().map(|c| (c, v.gen))
+            v.conn.as_ref().and_then(Conn::rtc).cloned().map(|c| (c, v.gen))
         });
         let Some((conn, gen)) = conn else { return };
         let me = self.me.clone();
@@ -1117,6 +1308,7 @@ impl StreamService {
                 }
                 // Texto vazio = o problema passou (por exemplo, a captura da tela voltou).
                 MediaUpdate::Warning(w) => b.warning = (!w.is_empty()).then_some(w),
+                MediaUpdate::Audio(a) => b.audio_note = (!a.is_empty()).then_some(a),
                 MediaUpdate::Failed(_) => {}
             }
         });
@@ -1328,10 +1520,32 @@ pub async fn stream_sources(svc: State<'_, Arc<StreamService>>) -> Result<Source
     tokio::task::spawn_blocking(move || svc.sources()).await.map_err(|e| e.to_string())
 }
 
+/// `audio` (v0.6.0) é opcional: sem ele vale o padrão da fonte (só o som da janela, ou o do PC
+/// inteiro na tela inteira).
 #[tauri::command]
-pub async fn stream_start(svc: State<'_, Arc<StreamService>>, source: CaptureSource, link_ids: Vec<u64>) -> Result<(), String> {
+pub async fn stream_start(
+    svc: State<'_, Arc<StreamService>>,
+    source: CaptureSource,
+    link_ids: Vec<u64>,
+    audio: Option<audio_target::AudioChoice>,
+) -> Result<(), String> {
     let svc = svc.inner().clone();
-    svc.start(source, link_ids).await
+    svc.start_with_audio(source, link_ids, audio).await
+}
+
+/// (v0.6.0) Apps abertos com janela, para a escolha "Som de outro app" (nomes dos executáveis,
+/// sem repetir).
+#[tauri::command]
+pub async fn stream_audio_apps(svc: State<'_, Arc<StreamService>>) -> Result<Vec<String>, String> {
+    let svc = svc.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let mut names: Vec<String> = svc.sources().windows.into_iter().map(|w| w.process).filter(|p| audio_target::valid_exe(p).is_some()).collect();
+        names.sort_by_key(|n| n.to_ascii_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        names
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1410,3 +1624,5 @@ pub fn stream_clear_notice(svc: State<'_, Arc<StreamService>>) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_tv;

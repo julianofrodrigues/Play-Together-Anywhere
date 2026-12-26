@@ -54,7 +54,8 @@ import kotlin.math.max
  */
 class ScreenCaptureService : Service() {
     /** Resultado de iniciar a captura, entregue ao comando `capture`. */
-    data class Started(val width: Int, val height: Int, val audio: Boolean)
+    /** (v0.6.0) `excluded`: quantos apps tiveram o som tirado da transmissão (`excludeUid`). */
+data class Started(val width: Int, val height: Int, val audio: Boolean, val excluded: Int = 0)
 
     private val main = Handler(Looper.getMainLooper())
     private var projection: MediaProjection? = null
@@ -121,7 +122,8 @@ class ScreenCaptureService : Service() {
         val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
         if (data == null) return fail("A permissão de captura de tela não chegou.")
         return try {
-            val started = begin(code, data, intent!!.getBooleanExtra(EXTRA_AUDIO, false), intent.getIntExtra(EXTRA_MAX_WIDTH, 0))
+            val exclude = safePackages(intent!!.getStringArrayExtra(EXTRA_EXCLUDE))
+            val started = begin(code, data, intent.getBooleanExtra(EXTRA_AUDIO, false), intent.getIntExtra(EXTRA_MAX_WIDTH, 0), exclude)
             running = true
             startedAt = System.currentTimeMillis()
             main.post(controlTick)
@@ -143,7 +145,7 @@ class ScreenCaptureService : Service() {
 
     // ------------------------------------------------------------------ captura
 
-    private fun begin(code: Int, data: Intent, withAudio: Boolean, maxWidth: Int): Started {
+    private fun begin(code: Int, data: Intent, withAudio: Boolean, maxWidth: Int, exclude: Array<String>): Started {
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         // Android 14: o consentimento só vale para um MediaProjection, e a ordem é obrigatória:
         // serviço em primeiro plano -> getMediaProjection -> registerCallback -> createVirtualDisplay.
@@ -176,9 +178,13 @@ class ScreenCaptureService : Service() {
         (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).registerDisplayListener(displayListener, main)
         ScreenBridge.info(w, h)
         acquireWifiLocks()
-        val audio = withAudio && startAudio(mp)
-        return Started(w, h, audio)
+        excludedCount = 0
+        val audio = withAudio && startAudio(mp, exclude)
+        return Started(w, h, audio, if (audio) excludedCount else 0)
     }
+
+    /** (v0.6.0) Quantos apps da lista estavam instalados e tiveram o som tirado. */
+    private var excludedCount = 0
 
     // ------------------------------------------------------------------ Wi-Fi
 
@@ -282,14 +288,22 @@ class ScreenCaptureService : Service() {
     // ------------------------------------------------------------------ áudio
 
     /** Som interno (Android 10+). Devolve `false` se não deu (sem permissão ou versão antiga). */
-    private fun startAudio(mp: MediaProjection): Boolean {
+    private fun startAudio(mp: MediaProjection, exclude: Array<String>): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
         return try {
-            val cfg = AudioPlaybackCaptureConfiguration.Builder(mp)
+            val builder = AudioPlaybackCaptureConfiguration.Builder(mp)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                .build()
+            // (v0.6.0) Apps de conversa (Discord e outros) fora do som da transmissão. As chamadas de
+            // voz deles já usam USAGE_VOICE_COMMUNICATION, que o Android nunca entrega à captura;
+            // isto tira também o resto do som deles (sons de entrada, soundboard, vídeos).
+            for (pkg in exclude) {
+                val uid = runCatching { packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull() ?: continue
+                builder.excludeUid(uid)
+                excludedCount++
+            }
+            val cfg = builder.build()
             val format = AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(SAMPLE_RATE)
@@ -481,6 +495,14 @@ class ScreenCaptureService : Service() {
         const val EXTRA_DATA = "data"
         const val EXTRA_AUDIO = "audio"
         const val EXTRA_MAX_WIDTH = "maxWidth"
+        const val EXTRA_EXCLUDE = "excludePackages"
+        /** (v0.6.0) No máximo tantos apps excluídos do som (a lista vem da interface). */
+        private const val MAX_EXCLUDE = 16
+        private val PACKAGE_RE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+
+        /** (v0.6.0) Só nomes de pacote válidos, sem repetição, no máximo `MAX_EXCLUDE`. */
+        fun safePackages(list: Array<String>?): Array<String> =
+            (list ?: emptyArray()).filter { it.length <= 128 && PACKAGE_RE.matches(it) }.distinct().take(MAX_EXCLUDE).toTypedArray()
         const val ACTION_STOP = "app.tauri.ptacontroller.STOP_CAPTURE"
         private const val CHANNEL_ID = "pta_capture"
         private const val NOTIFICATION_ID = 47813
@@ -501,13 +523,14 @@ class ScreenCaptureService : Service() {
         /** Entregue ao comando `capture` quando a captura começa (ou falha). */
         @Volatile var callback: ((Result<Started>) -> Unit)? = null
 
-        fun start(ctx: Context, code: Int, data: Intent, audio: Boolean, maxWidth: Int, cb: (Result<Started>) -> Unit) {
+        fun start(ctx: Context, code: Int, data: Intent, audio: Boolean, maxWidth: Int, exclude: Array<String>, cb: (Result<Started>) -> Unit) {
             callback = cb
             val i = Intent(ctx, ScreenCaptureService::class.java)
                 .putExtra(EXTRA_CODE, code)
                 .putExtra(EXTRA_DATA, data)
                 .putExtra(EXTRA_AUDIO, audio)
                 .putExtra(EXTRA_MAX_WIDTH, maxWidth)
+                .putExtra(EXTRA_EXCLUDE, exclude)
             ContextCompat.startForegroundService(ctx, i)
         }
 

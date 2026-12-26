@@ -221,6 +221,8 @@ fn viewer_bitrate_caps_lower_the_shared_rate_and_go_away_when_they_leave() {
             away: BTreeSet::new(),
             device: false,
             profile: RouteProfile::Auto,
+            audio: "Som do PC inteiro".into(),
+            audio_note: None,
         });
     }
     svc.set_viewer_cap(9, 1, 1, Some(4_000_000));
@@ -266,6 +268,8 @@ fn automatic_caps_and_requested_widths_are_shared_and_go_away_when_viewers_leave
             away: BTreeSet::new(),
             device: false,
             profile: RouteProfile::Auto,
+            audio: "Som do PC inteiro".into(),
+            audio_note: None,
         });
     }
     // O Wi-Fi do tablet perde pacotes: a taxa de todos cai para o limite automático dele.
@@ -496,6 +500,8 @@ fn touch_setup(device: bool) -> (Arc<StreamService>, Arc<std::sync::Mutex<Vec<to
             away: BTreeSet::new(),
             device,
             profile: RouteProfile::Auto,
+            audio: "Som do PC inteiro".into(),
+            audio_note: None,
         });
     }
     let got: Arc<std::sync::Mutex<Vec<touch::TouchCmd>>> = Default::default();

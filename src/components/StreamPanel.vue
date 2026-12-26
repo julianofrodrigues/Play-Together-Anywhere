@@ -75,6 +75,9 @@ const others = computed(() => {
   return (props.snapshot?.links ?? []).filter((l) => !inside.has(l.id));
 });
 
+/** (v0.6.0) Pares que são TVs (página /tv). */
+const tvIds = computed(() => new Set((props.snapshot?.links ?? []).filter((l) => l.tv).map((l) => l.id)));
+
 const viewerText: Record<StreamViewer["phase"], string> = {
   invited: "convidado",
   connecting: "conectando…",
@@ -103,7 +106,7 @@ const viewerText: Record<StreamViewer["phase"], string> = {
 
       <p v-if="!snapshot?.links.length" class="hint">
         Conecte-se com amigos (convite ou "Entrar na sala de um amigo") para transmitir uma janela para eles, ou jogar
-        na transmissão deles. Vale nos dois sentidos.
+        na transmissão deles. Vale nos dois sentidos. Para a TV da casa, veja o painel 📺 TV.
       </p>
 
       <!-- A sua transmissão -->
@@ -115,6 +118,10 @@ const viewerText: Record<StreamViewer["phase"], string> = {
             · {{ outgoing.width }}×{{ outgoing.height }} · {{ outgoing.encoder }} ({{ outgoing.hardware ? "GPU" : "software" }})
             · {{ Math.round(outgoing.bitrate / 1_000_000) }} Mbit/s por amigo
           </template>
+        </p>
+        <!-- (v0.6.0) De onde vem o som, e o estado dele (app excluído encontrado, ou por que está mudo). -->
+        <p v-if="outgoing.audio && !outgoing.device" class="hint" role="status">
+          🔊 {{ outgoing.audio }}<template v-if="outgoing.audioNote"> · {{ outgoing.audioNote }}</template>
         </p>
         <!-- (v0.5.5) Painel da sala: qualidade (rede local x Internet) e, na tela do celular, o mouse do PC. -->
         <div class="room" role="group" aria-label="Ajustes da transmissão">
@@ -172,7 +179,7 @@ const viewerText: Record<StreamViewer["phase"], string> = {
         <ul class="list" aria-label="Quem está na transmissão">
           <li v-for="v in outgoing.viewers" :key="v.linkId">
             <div class="who">
-              <strong>{{ v.peer }}</strong>
+              <strong>{{ tvIds.has(v.linkId) ? "📺 " : "" }}{{ v.peer }}</strong>
               <span class="hint">
                 <ConnectionBadge :link="v.route" />
                 <span :class="`phase phase--${v.phase}`">{{ viewerText[v.phase] }}</span>
@@ -208,8 +215,9 @@ const viewerText: Record<StreamViewer["phase"], string> = {
       <ul v-else-if="snapshot?.links.length" class="list">
         <li v-for="l in snapshot.links" :key="l.id">
           <div class="who">
-            <strong>{{ l.peer }}</strong>
-            <span class="hint">
+            <strong>{{ l.tv ? "📺 " : "" }}{{ l.peer }}</strong>
+            <span v-if="l.tv" class="hint">TV aprovada · só assiste</span>
+            <span v-else class="hint">
               <ConnectionBadge :link="l.route" />
               {{ l.role === "host" ? "está na sua sala" : "é o dono da sala" }}
             </span>

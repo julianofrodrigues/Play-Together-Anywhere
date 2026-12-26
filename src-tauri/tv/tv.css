@@ -1,0 +1,131 @@
+/* (v0.6.0) Página da TV. Cada cor tem um valor fixo antes da variável: navegadores de TV antigos
+   não conhecem variáveis CSS e ficam com o valor fixo (tema escuro). */
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  color: #e9eaf0;
+  color: var(--text, #e9eaf0);
+  font-family: "Segoe UI", system-ui, Arial, sans-serif;
+}
+
+#video {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: #000;
+  object-fit: contain;
+}
+
+.overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: -webkit-box;
+  display: -webkit-flex;
+  display: flex;
+  -webkit-box-align: center;
+  -webkit-align-items: center;
+  align-items: center;
+  -webkit-box-pack: center;
+  -webkit-justify-content: center;
+  justify-content: center;
+  background: rgba(7, 7, 10, 0.88);
+  -webkit-transition: opacity 0.4s;
+  transition: opacity 0.4s;
+}
+
+.overlay--hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.card {
+  width: 70%;
+  max-width: 1100px;
+  padding: 3vw 4vw;
+  background: #11131a;
+  background: var(--surface, #11131a);
+  border: 3px solid #b91c1c;
+  border: 3px solid var(--border-strong, #b91c1c);
+  text-align: center;
+}
+
+.brand {
+  margin: 0 0 1vw;
+  font-size: 1.6vw;
+  letter-spacing: 0.08em;
+  color: #8a8e9c;
+  color: var(--text-muted, #8a8e9c);
+  text-transform: uppercase;
+}
+
+h1 {
+  margin: 0 0 1.5vw;
+  font-size: 3.2vw;
+}
+
+.code {
+  margin: 1vw 0;
+  font-family: Consolas, monospace;
+  font-size: 9vw;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: #ef233c;
+  color: var(--accent-bright, #ef233c);
+}
+
+.message {
+  margin: 0 0 2vw;
+  font-size: 2vw;
+  line-height: 1.4;
+}
+
+.actions {
+  margin-bottom: 1.5vw;
+}
+
+.btn {
+  margin: 0.5vw;
+  padding: 1vw 2.5vw;
+  font: inherit;
+  font-size: 2vw;
+  color: #fff;
+  background: #b91c1c;
+  background: var(--accent, #b91c1c);
+  border: 3px solid transparent;
+  cursor: pointer;
+}
+
+.btn--ghost {
+  background: transparent;
+  border-color: #b91c1c;
+  border-color: var(--border-strong, #b91c1c);
+}
+
+/* Controle remoto: o foco precisa ser bem visível a 3 metros. */
+.btn:focus {
+  outline: none;
+  border-color: #fff;
+  -webkit-box-shadow: 0 0 0 6px #ef233c;
+  box-shadow: 0 0 0 6px #ef233c;
+}
+
+.diag {
+  margin: 0;
+  font-family: Consolas, monospace;
+  font-size: 1.3vw;
+  color: #8a8e9c;
+  color: var(--text-muted, #8a8e9c);
+}
+
+[hidden] {
+  display: none !important;
+}

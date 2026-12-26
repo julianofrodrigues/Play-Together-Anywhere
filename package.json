@@ -1,7 +1,7 @@
 {
   "name": "play-together-anywhere",
   "private": true,
-  "version": "0.5.8",
+  "version": "0.6.0",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -15,7 +15,8 @@
     "test:controller": "node --test tests/gamepad-map.test.mjs tests/controller-ui.test.mjs",
     "test:friend": "node --test tests/friend-packet.test.mjs tests/friend-packet-043.test.mjs",
     "test:mobile": "node --test tests/deep-link.test.mjs tests/platform.test.mjs tests/touch-pad.test.mjs tests/remote-play.test.mjs tests/pad-layout.test.mjs tests/pad-link.test.mjs",
-    "test:stream": "node --test tests/stream-metrics.test.mjs tests/relay.test.mjs",
+    "test:stream": "node --test tests/stream-metrics.test.mjs tests/relay.test.mjs tests/audio-choice.test.mjs",
+    "test:tv": "node --test tests/tv-page.test.mjs tests/tv-ui.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

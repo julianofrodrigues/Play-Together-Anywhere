@@ -7,7 +7,8 @@ cd src-tauri
 cargo test          # testes do backend
 cd ..
 npm run test:friend       # pacote de entrada do cliente de amigo (Node 22.18+)
-npm run test:stream       # métricas, canal de manetes e repasse dos celulares (v0.5.4) (Node 22.18+)
+npm run test:stream       # métricas, canal de manetes, repasse dos celulares (v0.5.4) e escolha do som (v0.6.0) (Node 22.18+)
+npm run test:tv           # (v0.6.0) página da TV: rota, nome, Opus estéreo, "ao vivo", ES5 e CSP
 npm run test:mobile       # Deep Links, plataforma, controle de toque, Remote Play e layout XInput/D-Input (v0.5.4)
 npx vue-tsc --noEmit   # verificação de tipos do frontend (também: npm run typecheck)
 npm run test:controller   # página do celular num navegador real (Node 22+ e Chrome/Edge/Chromium)
@@ -21,6 +22,40 @@ Teste de ponta a ponta da transmissão (precisa de uma sessão do Windows com mo
 cd src-tauri
 cargo test stream::tests::end_to_end -- --ignored --nocapture
 ```
+
+## v0.6.0 (som por app, TV pelo navegador)
+
+Comandos novos: `npm run test:tv` (página da TV) e `tests/audio-choice.test.mjs` dentro de `npm run test:stream`.
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo test --lib` (Windows 10 22H2) | 245 testes: **244 passaram**, 1 ignorado (ponta a ponta), 0 falharam. Os 214 da v0.5.8 continuam passando; 31 novos |
+| `npm run test:tv` | 9 de 9: 7 das funções da página e 2 com a página num Chrome headless de verdade (`tests/tv-ui.test.mjs`) |
+| `npm run test:stream` (inclui `audio-choice`), `test:friend`, `test:mobile`, `pointer-map` | 17, 11, 26 e 12: todos passaram |
+| `npm run test:controller` | Rodado duas vezes. Em cada rodada, 2 testes de tempo do `controller-ui` falharam, e não foram os mesmos (giroscópio e analógico com ruído na primeira; giroscópio e L2/R2 em `buttons[]` na segunda). Nenhum arquivo da página do controle nem desses testes mudou na v0.6.0 (`git diff` vazio). É o mesmo tipo de falha por tempo, com a máquina carregada, já registrado na v0.5.5. Depois da falha, o `node --test` ficou parado e foi encerrado à mão |
+| `vue-tsc --noEmit` | Sem erros |
+| APKs de release (`scripts\build-apk.ps1 -Targets aarch64,armv7`) | `arm64-v8a` 28,8 MB e `armeabi-v7a` 22,8 MB, assinados (conferidos pelo `apksigner verify`), em `release\v0.6.0\android\` com `SHA256SUMS.txt`. Rust para Android sem erros (só avisos de código do Windows não usado no celular); Kotlin compilou. **Não testados num aparelho** |
+
+| Teste novo | O que garante |
+| --- | --- |
+| `stream::audio_target::tests::*` | Nomes de app perigosos recusados (caminho, `..`, controle, sem `.exe`, longos); escolha contra a fonte; JSON da interface; processo mais alto de um app com vários processos; laço de pais não trava |
+| `stream::audio_win::tests::process_loopback_opens_for_this_process` | O *process loopback* abre (incluindo o próprio processo, incluindo e excluindo outro) e captura 300 ms mantendo o ritmo do silêncio. Foi este teste que achou a corrupção de memória dos parâmetros de ativação na pilha (veja [historico.md](historico.md#bug-encontrado-nos-testes)). Num Windows sem suporte, só registra |
+| `stream::audio_win::tests::the_process_snapshot_sees_this_test_and_its_parent_chain` | A foto dos processos encontra o próprio teste pelo nome |
+| `stream::aac_win::tests::encodes_a_sine_wave_into_aac_frames` | O AAC do Windows gera ~47 quadros por segundo de som, com tamanho coerente com 160 kbit/s |
+| `stream::fmp4::tests::*` | SPS de 720p, 1080p (com recorte) e High lidos certo; Annex B separado com os dois códigos de início; `avcC` e `esds` dentro do segmento de inicialização; `data_offset` do `trun` aponta para o primeiro byte do `mdat` |
+| `stream::mse::tests::a_tv_gets_init_then_fragments_and_drops_frames_when_congested` | A TV só começa num quadro-chave (texto `mseInit`, segmento de inicialização, fragmentos); com a fila cheia o quadro é descartado e um quadro-chave é pedido |
+| `stream::tests_tv::the_audio_choice_is_checked_against_the_source` | Celular ignora a escolha; tela inteira não tem "só a janela"; nomes ruins recusados antes de consultar o sistema; app fechado recusa a transmissão |
+| `stream::tests_tv::a_tv_never_streams_to_us_nor_stops_our_broadcast` | Oferta e "parar" vindos da TV são descartados; o mouse da TV nunca toca a tela do celular, mesmo com a permissão ligada |
+| `stream::tests_tv::a_tv_input_channel_never_reaches_the_hub` | As 8 manetes do canal "input" de uma TV não ocupam slot |
+| `tv::tests::an_approved_tv_cannot_flood_the_pc` | No máximo 10 mensagens por segundo de uma TV aprovada; a janela seguinte volta a aceitar |
+| `tests/tv-ui.test.mjs` | A página num Chrome de verdade: "hello" com a rota WebRTC, código na tela, aprovação (token só no `sessionStorage`), `mseInit` liga o vídeo a um `MediaSource`, dados quaisquer não quebram a página, fim da transmissão, desconexão apaga o token, `?modo=mse` e a recusa com motivo; nenhum erro de script |
+| `stream::tests_tv::an_approved_tv_on_the_mse_route_joins_a_running_broadcast` | TV aceita com a transmissão no ar entra sozinha pela rota MSE; a sessão dela caindo a tira da transmissão e da lista |
+| `tv::tests::a_tv_asks_is_approved_and_resumes_over_the_real_server` | Com o servidor de verdade: CSP da página; outra origem recusada; pedido com código; a TV só vira destino depois de Aceitar; nome limpo; queda e retomada pelo token sem novo pedido; desconectar avisa a TV e apaga o token; recusa; conexão sem "hello" fechada sem deixar pedido |
+| `tv::tests::*` (outros) | Limite de pedidos (3, um por endereço); decisão entregue uma vez; token de retomada de uso único, com prazo e formato conferidos; só o hash do token fica guardado |
+| `tests/tv-page.test.mjs` | A página é ES5; rota escolhida pelo que o navegador tem e forçada por `?modo=`; nome pela identificação do navegador; Opus estéreo na resposta sem duplicar; "ao vivo" (pular ou acelerar); tipo do `SourceBuffer`; HTML sem recursos externos nem script inline |
+| `tests/audio-choice.test.mjs` | As mesmas regras de nome do Rust; lista digitada; pedido montado; preferências salvas conferidas ao ler; apps de conversa do Android iguais ao `<queries>` do manifesto |
+
+Não coberto por teste automático: o som de um jogo de verdade com o Discord numa chamada, a página num navegador de TV e o atraso real nas duas rotas. Roteiro em [historico.md](historico.md#o-que-falta-confirmar-num-aparelho).
 
 ## v0.5.8 (voltar à sala, diagnóstico do Remote Play)
 
@@ -50,7 +85,7 @@ Não coberto por teste automático: a corrida no PC que transmite (`unregister` 
 | Tamanho com o R8 desligado | `arm64-v8a` 28,5 MB (era 23,2 MB com R8); `armeabi-v7a` 22,5 MB (era 17,2 MB) |
 | Leitor de QR Code e Remote Play no aparelho | **Não testado**: nenhum aparelho ligado por USB (`adb devices` vazio) |
 
-Nenhum código Rust ou TypeScript mudou na v0.5.7, então a suíte da v0.5.6 abaixo continua valendo para eles. O roteiro para o aparelho está em [historico.md](historico.md#o-que-falta-confirmar-num-aparelho).
+Nenhum código Rust ou TypeScript mudou na v0.5.7, então a suíte da v0.5.6 abaixo continua valendo para eles. O roteiro para o aparelho está em [historico.md](historico.md#o-que-falta-confirmar-num-aparelho-1).
 
 ## Último resultado verificado (v0.5.6)
 

@@ -37,6 +37,10 @@ Outros celulares (Hub) -- pacotes de controle --> controllers.rs --tap--> pad_to
 
 **No Rust**, `CaptureSource::Device` (`{"kind":"device"}`) só vale em Android e iOS (`CAN_SEND_DEVICE`). Quadros P antes do primeiro quadro-chave são descartados e pedem um quadro-chave; fila cheia (rede lenta) descarta e pede um novo.
 
+**(v0.6.0) Apps de conversa fora do som (Android 10+):** com **Tirar do som os apps de conversa** marcado (etapa **3. Som**), o comando `capture` recebe `excludePackages` (Discord, WhatsApp, Telegram, Skype, Zoom, Teams). O `ScreenCaptureService` acha o UID de cada um instalado e chama `excludeUid` na `AudioPlaybackCaptureConfiguration`. Só valem os pacotes do `<queries>` do manifesto do plugin (o Android 11+ esconde os outros, e o app não pede `QUERY_ALL_PACKAGES`); `safePackages` aceita só nomes de pacote válidos, no máximo 16. As chamadas de voz já ficavam de fora (`USAGE_VOICE_COMMUNICATION` não é capturável). O resultado da captura traz `excluded` (quantos apps tiveram o som tirado). Veja [som.md](som.md#no-celular-android).
+
+**(v0.6.0) TV:** o celular também transmite para a TV pela página `/tv` (o servidor local roda no celular também). Pela rota MSE a TV recebe só a imagem, porque o codificador AAC é do Windows. Veja [tv.md](tv.md).
+
 ## 2. Mouse do PC na tela do celular
 
 Fluxo: o dono liga **Permitir que o mouse do PC toque a tela** (`stream_touch_control`), o celular avisa os players por `{"type":"caps","touch":true}` (reenviado a cada 1 s desde a v0.5.6, porque o canal não retransmite), e o player mostra **🖱️ Mouse na tela**.

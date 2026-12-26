@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark-redmagic">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Play Together Anywhere · TV</title>
+    <link rel="stylesheet" href="/tokens.css" />
+    <link rel="stylesheet" href="/tv.css" />
+  </head>
+  <body>
+    <video id="video" playsinline autoplay muted></video>
+
+    <div id="overlay" class="overlay">
+      <div class="card">
+        <p class="brand">Play Together Anywhere · TV</p>
+        <h1 id="title">Conectando ao PC…</h1>
+        <p id="code" class="code" hidden></p>
+        <p id="message" class="message"></p>
+        <div class="actions">
+          <button id="sound" class="btn" type="button" hidden>🔊 Ativar som</button>
+          <button id="full" class="btn btn--ghost" type="button">⛶ Tela cheia</button>
+          <button id="retry" class="btn btn--ghost" type="button" hidden>↻ Tentar de novo</button>
+        </div>
+        <p id="diag" class="diag"></p>
+      </div>
+    </div>
+
+    <script src="/tv.js"></script>
+  </body>
+</html>

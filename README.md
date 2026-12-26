@@ -5,7 +5,7 @@
 </p>
 
 
-**Versão: v0.5.8** (sair da sala e voltar sem perder o controle da tela no Remote Play, diagnóstico de FPS e atraso no menu rápido e perfil 🐢 Aparelho leve). A v0.5.7 corrigiu o APK de release, em que os leitores de QR Code fechavam o app, e manteve o Wi-Fi do tablet sem economia de energia enquanto ele assiste. A v0.5.6 trouxe o modo controle direto pelo QR Code, o mouse do PC mais estável no tablet, o APK de release leve e o ícone do app corrigido no Windows. A v0.5.5 trouxe o celular como Host: transmite a tela e o som para o PC ou a TV, o mouse do PC toca a tela do celular e outros celulares viram controles no Hub. O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
+**Versão: v0.6.0** (o som só da janela transmitida, sem a voz do Discord, e a transmissão para a TV da casa pelo navegador dela). A v0.5.8 trouxe a volta à sala sem perder o controle da tela no Remote Play, o diagnóstico de FPS e atraso no menu rápido e o perfil 🐢 Aparelho leve. A v0.5.7 corrigiu o APK de release, em que os leitores de QR Code fechavam o app, e manteve o Wi-Fi do tablet sem economia de energia enquanto ele assiste. A v0.5.6 trouxe o modo controle direto pelo QR Code, o mouse do PC mais estável no tablet, o APK de release leve e o ícone do app corrigido no Windows. A v0.5.5 trouxe o celular como Host: transmite a tela e o som para o PC ou a TV, o mouse do PC toca a tela do celular e outros celulares viram controles no Hub. O que mudou em cada versão está em [doc/historico.md](doc/historico.md).
 
 **Autor:** Juliano Ferreira Rodrigues. © Juliano Ferreira Rodrigues, licença MIT (veja [Licença](#licença)).
 
@@ -22,7 +22,7 @@ Você não precisa instalar Node, Rust nem nada de programação.
 ### No PC (Windows)
 
 1. Abra a página **[Releases](../../releases/latest)** do projeto.
-2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.5.8_x64-setup.exe`**.
+2. Em **Assets**, baixe o arquivo **`Play Together Anywhere_0.6.0_x64-setup.exe`**.
 3. Dê dois cliques no arquivo baixado e siga o instalador.
    - Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo**. O aviso aparece porque o app ainda não tem assinatura digital paga.
 4. Abra o **Play Together Anywhere** pelo menu Iniciar.
@@ -30,24 +30,63 @@ Você não precisa instalar Node, Rust nem nada de programação.
 
 | Arquivo | Para quem |
 | --- | --- |
-| `Play Together Anywhere_0.5.8_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
-| `Play Together Anywhere_0.5.8_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
-| `Play Together Anywhere 0.5.8 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
+| `Play Together Anywhere_0.6.0_x64-setup.exe` | **Recomendado.** Instalador comum do Windows |
+| `Play Together Anywhere_0.6.0_x64_en-US.msi` | Instalação em empresas ou via política de grupo |
+| `Play Together Anywhere 0.6.0 (portatil).exe` | Roda sem instalar. Precisa do WebView2, que já vem no Windows 10 e 11 atualizados |
 | `SHA256SUMS.txt` | Opcional: confere se o download não foi corrompido |
 
 **O atalho ficou com o ícone antigo?** Até a v0.5.5, a página de Releases e o pacote de release tinham também instaladores de versões antigas (com o ícone padrão do Tauri), e o Windows guarda o ícone do atalho num cache. Desde a v0.5.6 a release leva só os instaladores da versão, e o instalador `.exe` pede ao Windows para recarregar os ícones. Se o atalho ainda mostrar o ícone antigo (por exemplo, depois de instalar o `.msi`), apague o atalho e crie de novo, ou reinicie o PC.
 
 ### No celular ou tablet (Android)
 
-1. Na mesma página **[Releases](../../releases/latest)**, baixe **`Play-Together-Anywhere_0.5.8_arm64-v8a.apk`** (quase todos os aparelhos de 2017 para cá). Aparelhos de 32 bits (como alguns tablets) usam **`Play-Together-Anywhere_0.5.8_armeabi-v7a.apk`**. **Se você instalou a v0.5.6, atualize:** nela o leitor de QR Code fechava o app.
+1. Na mesma página **[Releases](../../releases/latest)**, baixe **`Play-Together-Anywhere_0.6.0_arm64-v8a.apk`** (quase todos os aparelhos de 2017 para cá). Aparelhos de 32 bits (como alguns tablets) usam **`Play-Together-Anywhere_0.6.0_armeabi-v7a.apk`**. **Se você instalou a v0.5.6, atualize:** nela o leitor de QR Code fechava o app.
 2. Abra o arquivo no aparelho. Na primeira vez o Android pede para permitir **Instalar apps desconhecidos** para o app que abriu o arquivo (Arquivos, Chrome, Drive).
 3. Se uma versão de teste (de depuração ou assinada com outra chave) já estiver instalada, desinstale antes: o Android só instala por cima um APK com a mesma assinatura.
 
-Os APKs de release têm cerca de 28,5 MB (`arm64-v8a`) e 22,5 MB (`armeabi-v7a`), medidos na v0.5.8. O de depuração (`--debug`) passa de 1 GB, porque leva os símbolos de depuração e as 4 arquiteturas: use-o só no desenvolvimento.
+Os APKs de release têm cerca de 28,8 MB (`arm64-v8a`) e 22,8 MB (`armeabi-v7a`), medidos na v0.6.0. O de depuração (`--debug`) passa de 1 GB, porque leva os símbolos de depuração e as 4 arquiteturas: use-o só no desenvolvimento.
 
 Requisitos: Windows 10 ou 11, 64 bits. Para transmitir a tela com pouco atraso, uma placa de vídeo com codificador H.264 (NVIDIA GTX 600 ou mais nova, Intel HD Graphics 4000 ou mais nova, AMD Radeon HD 7000 ou mais nova). Sem ela, o app usa o codificador por software do Windows, que pesa mais na CPU.
 
 Quem já usa uma versão anterior pode instalar por cima. A identidade (`Nick#ID`) fica no cofre do Windows e não é apagada. **Use a mesma versão em todos os aparelhos.** As versões 0.5.x conversam entre si, mas as correções só valem com a versão nova nos dois lados. A v0.4.0 não conversa com as versões mais novas.
+
+## Novidades da v0.6.0
+
+As novidades valem no aparelho que **transmite**. Versões 0.5.x continuam conversando com a 0.6.0.
+
+### O som da transmissão sem a voz do Discord
+
+Antes, o PC mandava todo o som que saía nas caixas ou no fone. Quem conversava pelo Discord enquanto transmitia mandava junto a voz dos amigos, e eles se ouviam com atraso. Agora, em **📺 Transmitir**, a etapa **3. Som** tem:
+
+| Escolha | O que vai para quem assiste |
+| --- | --- |
+| 🎯 **Só o som desta janela** (padrão numa janela) | Só o som do jogo. Discord, música e notificações ficam só com você |
+| 🎮 **Som de outro app** | Só o som do app escolhido (para launchers e apps da Microsoft Store, em que o som sai de outro processo) |
+| 🔇 **Som do PC sem alguns apps** (padrão na tela inteira) | Tudo, menos o primeiro app aberto da lista (`Discord.exe` já vem nela) |
+| 🔊 **Som do PC inteiro** | Como antes |
+
+- Precisa do **Windows 10 versão 2004** ou mais novo (o Windows 10 22H2 atende). Sem isso, a transmissão segue **sem som** e avisa, em vez de mandar o som de tudo.
+- O painel da transmissão mostra de onde vem o som e se o app excluído está aberto.
+- **No celular (Android 10+):** **Tirar do som os apps de conversa** (Discord, WhatsApp, Telegram, Skype, Zoom e Teams) vem marcado. As chamadas de voz desses apps nunca iam para a transmissão; agora o resto do som deles também não vai.
+- Detalhes: [doc/som.md](doc/som.md).
+
+### Transmitir para a TV pelo navegador dela
+
+Sem Miracast e sem instalar nada na TV:
+
+1. No app, abra o painel **📺 TV** e veja o endereço (por exemplo `http://192.168.0.10:47800/tv`).
+2. No navegador da TV (na mesma rede), digite o endereço. A TV mostra um **código de 4 dígitos**.
+3. No PC, confira o código e clique em **Aceitar**.
+4. Em **📺 Transmitir**, marque a TV em **Para quem**. Pode ser só a TV. Se você já estiver transmitindo, ela entra sozinha.
+5. Na TV, aperte **OK** em **🔊 Ativar som** e em **⛶ Tela cheia**.
+
+- A página escolhe a rota sozinha. TVs com navegador novo usam **WebRTC**, a mesma tecnologia dos amigos, com 50 a 150 ms de atraso na rede local. TVs antigas usam a **rota compatível (MSE)**, com 200 a 500 ms. Se o WebRTC não mostrar imagem em 8 s, a página troca para a compatível.
+- A TV só assiste: ela não manda controle nem mouse. **Desconectar** no painel **📺 TV** tira a TV.
+- Na rota compatível, a imagem vai sem criptografia pela rede local. Use em redes de confiança.
+- Detalhes, segurança e protocolo: [doc/tv.md](doc/tv.md).
+
+### O que não foi testado
+
+O código foi testado no PC (`cargo test`, testes de Node e `vue-tsc`; veja [doc/testes.md](doc/testes.md)). Não foi testado num jogo com o Discord numa chamada nem numa TV de verdade. O roteiro está em [doc/historico.md](doc/historico.md#o-que-falta-confirmar-num-aparelho).
 
 ## Novidades da v0.5.8
 
@@ -861,13 +900,14 @@ Mensagens do PC para o celular são JSON em texto: `welcome` (slot e chave de re
 
 Convites (host): `invite_create`, `invite_cancel`, `invite_submit_answer`, `peers_snapshot`, `peer_decide`, `peer_untrust`.
 Entrar na sala (amigo): `friend_join`, `friend_reconnect`, `friend_leave`, `friend_input`, `friend_status`, `friend_hosts`, `friend_forget_host`.
-Transmissão de tela (v0.4.1): `stream_snapshot`, `stream_sources`, `stream_start`, `stream_invite`, `stream_stop`, `stream_viewer_offer`, `stream_viewer_answer`, `stream_viewer_leave`, `stream_viewer_rejoin`, `stream_viewer_dismiss`, `stream_clear_notice`.
+Transmissão de tela (v0.4.1): `stream_snapshot`, `stream_sources`, `stream_start` (desde a v0.6.0 com o argumento opcional `audio`), `stream_invite`, `stream_stop`, `stream_viewer_offer`, `stream_viewer_answer`, `stream_viewer_leave`, `stream_viewer_rejoin`, `stream_viewer_dismiss`, `stream_clear_notice`, (v0.6.0) `stream_audio_apps`.
+TV (v0.6.0): `tv_info`, `tv_decide`, `tv_disconnect`.
 
-O backend emite o evento `controllers-changed` com o estado completo dos slots sempre que algo muda, `peers-changed` com convites, pedidos pendentes e amigos confiáveis, `friend-status` com o andamento da conexão do amigo e `stream-changed` com os pares conectados e as transmissões enviada e recebida.
+O backend emite o evento `controllers-changed` com o estado completo dos slots sempre que algo muda, `peers-changed` com convites, pedidos pendentes e amigos confiáveis, `friend-status` com o andamento da conexão do amigo, `stream-changed` com os pares conectados e as transmissões enviada e recebida, e (v0.6.0) `tv-changed` com os pedidos e as TVs conectadas.
 
 A janela tem uma permissão a mais desde a v0.4.0: `core:window:allow-set-fullscreen`, para o player abrir em tela cheia.
 
-Além do `/ws` (celulares), o servidor local tem a rota `/peer`, usada só pelo app de um amigo na rede local.
+Além do `/ws` (celulares), o servidor local tem a rota `/peer`, usada só pelo app de um amigo na rede local, e (v0.6.0) a página `/tv` com o WebSocket `/tv/ws`, para a TV na mesma rede ([doc/tv.md](doc/tv.md)).
 
 ## Como executar (desenvolvedores)
 
@@ -945,7 +985,7 @@ cd src-tauri
 cargo test
 ```
 
-São 214 testes (v0.5.8): 213 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os testes de cada versão estão descritos em [doc/historico.md](doc/historico.md) e [doc/testes.md](doc/testes.md). Os 84 da v0.3.0 cobrem:
+São 245 testes (v0.6.0): 244 rodam no `cargo test` comum e 1 (o de ponta a ponta da transmissão) só quando pedido. Os 31 novos da v0.6.0 cobrem o som por app, o empacotador fMP4, o AAC, a rota MSE e a segurança da TV (com o servidor de verdade). Os testes de cada versão estão descritos em [doc/historico.md](doc/historico.md) e [doc/testes.md](doc/testes.md). Os 84 da v0.3.0 cobrem:
 
 - o convite de amigo: assinatura do Nick#ID (inclusive forjada e repetida), aprovação, recusa, amigo confiável, convite de uso único e sala cheia;
 - a conexão **LAN Direta** ponta a ponta (descoberta por UDP, WebSocket, cartão e entrada no controle virtual) e a **Internet P2P** ponta a ponta com WebRTC real (dois pares no mesmo PC, sem STUN);

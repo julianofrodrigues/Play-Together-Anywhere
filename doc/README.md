@@ -1,9 +1,11 @@
 # Documentação
 
-Documentação técnica do Play Together Anywhere (versão atual: v0.5.8).
+Documentação técnica do Play Together Anywhere (versão atual: v0.6.0).
 
 | Documento | Conteúdo |
 | --- | --- |
+| [som.md](som.md) | (v0.6.0) Som da transmissão: só a janela, outro app, o PC sem alguns apps (Discord), o PC inteiro; process loopback do Windows; apps de conversa fora do som no Android |
+| [tv.md](tv.md) | (v0.6.0) TV na mesma rede pelo navegador: página `/tv`, rotas WebRTC e MSE (fMP4 + AAC), aprovação com código, segurança, protocolo e o que foi testado |
 | [mobile-host.md](mobile-host.md) | (v0.5.5) Celular Host: captura de tela e som (MediaProjection/ReplayKit), mouse do PC como dedo, Hub Multi-Controles, qualidade LAN/Internet, o que foi e não foi testado |
 | [arquitetura.md](arquitetura.md) | Estrutura de pastas, camadas, comandos e eventos Tauri, servidor local, transmissão de tela |
 | [controles.md](controles.md) | Controles de celular: pareamento, slots, retomada, (v0.5.6) modo controle direto no app, controle virtual e segurança |

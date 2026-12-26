@@ -1,6 +1,6 @@
 # Arquitetura
 
-Versão documentada: v0.4.1, com os acréscimos até a v0.5.4 marcados em cada item.
+Versão documentada: v0.4.1, com os acréscimos até a v0.6.0 marcados em cada item.
 
 ## Visão geral
 
@@ -71,6 +71,23 @@ Depois de conectados, qualquer PC pode transmitir uma janela (ou a tela inteira)
 - **Qualidade.** `SendParams`: 20 Mbit/s e até 2560 px na LAN, 8 Mbit/s e até 1920 px na Internet, 60 FPS. Com algum amigo pela Internet, vale a da Internet para todos; a taxa muda em tempo real por `CODECAPI_AVEncCommonMeanBitRate`.
 - **Manetes.** Cada amigo tem um `InputRouter`: a manete N dele ocupa um slot do `Hub` com `client_id` `stream-<chave>-<N>`. Se ele já é jogador da sala, a manete 1 usa o slot que ele já tem. Fechar a conexão libera os slots.
 - **Player.** O `StreamPlayer` pede a oferta (`stream_viewer_offer`), responde com Opus estéreo e manda a resposta. Minimizado (Esc), ele fica escondido com a conexão aberta. O `DashboardView` guarda o estado `closed` / `open` / `minimized` e abre o player sozinho quando chega a resposta a "Voltar à transmissão" (`incoming.rejoin`).
+- **Som (v0.6.0).** `audio_win.rs` captura o PC inteiro (loopback) ou só a árvore de processos de um app, incluindo ou excluindo (*process loopback*). A escolha vem de `stream_start` (`audio`), é validada e resolvida em `audio_target.rs` / `audio_plan` antes de a transmissão começar. Detalhes em [som.md](som.md).
+
+### TV na mesma rede (v0.6.0)
+
+O navegador da TV abre `http://<ip-do-PC>:47800/tv`. Depois de aprovada no PC (código de 4 dígitos), a TV vira um par da transmissão, como um amigo, mas só assiste. Detalhes em [tv.md](tv.md).
+
+```
+ TV (navegador)                                   PC (ou celular que transmite)
+┌──────────────────────────┐  GET /tv, /tv.js     ┌──────────────────────────────────────────────┐
+│ tv/index.html + tv.js    │ ───────────────────► │ server.rs (rotas /tv, /tv.js, /tv.css)       │
+│  detecta WebRTC / MSE    │  WS /tv/ws (LAN)     │ tv.rs: hello -> código -> Aceitar no PC      │
+│                          │ ◄══════════════════► │   (só rede local, mesma origem, token de     │
+│  rota WebRTC: <video>    │  streamOffer/Answer  │    retomada) -> StreamService::register_tv   │
+│   (DTLS-SRTP direto)     │ ◄─── WebRTC ──────── │ sender.rs: ViewerConn (InputRouter::disabled)│
+│  rota MSE: MediaSource   │ ◄─── fMP4 no WS ──── │ mse.rs: Taps -> fmp4.rs (+ aac_win.rs)       │
+└──────────────────────────┘                      └──────────────────────────────────────────────┘
+```
 
 ## Estrutura de pastas
 
@@ -97,6 +114,8 @@ src/                           Frontend do PC (Vue 3, Composition API, TypeScrip
     relay.ts / useRelay.ts     (v0.5.4) Repasse dos celulares deste aparelho para a transmissão assistida
     usePadLink.ts              (v0.5.6) Modo controle direto: scan do QR Code do PC, conexão e sessão (evento "pad-link-status")
     padLinkQr.ts               (v0.5.6) Reconhece o QR Code do controle e adapta o status para a ControllerView
+    audioChoice.ts             (v0.6.0) Escolha do som: regras dos nomes, lista de apps, preferências salvas, apps de conversa do Android
+    useTv.ts                   (v0.6.0) TVs: endereço, pedidos e TVs conectadas (evento "tv-changed")
   views/
     OnboardingView.vue         Primeira execução: pede o Nick
     DashboardView.vue          Tela principal
@@ -111,7 +130,8 @@ src/                           Frontend do PC (Vue 3, Composition API, TypeScrip
     TrustedPeers.vue           Lista de amigos confiáveis
     ConnectionBadge.vue        Indicador "LAN Direta" (verde) / "Internet P2P"
     StreamPanel.vue            Painel da transmissão: Transmitir, quem assiste, convidar, Assistir/Recusar, Voltar
-    StreamSetupDialog.vue      Escolher a janela (ou tela inteira) e os amigos
+    StreamSetupDialog.vue      Escolher a janela (ou tela inteira), os amigos e TVs e (v0.6.0) o som
+    TvPanel.vue                (v0.6.0) Painel 📺 TV: endereço para a TV, Aceitar/Recusar com código, TVs conectadas
     StreamPlayer.vue           Player em tela cheia: métricas, minimizar, sair, reconectar, envio das manetes
     mobile/DirectController.vue (v0.5.6) Painel "Modo controle" do celular (boas-vindas e painel principal)
 src-tauri/
@@ -122,6 +142,7 @@ src-tauri/
   icons/                       (v0.5.5) Ícones do app (PC, iOS) gerados de icons/source/app-icon.png com `tauri icon`
   windows/installer-hooks.nsh  (v0.5.6) Hook do instalador NSIS: recarrega o cache de ícones do Windows
   controller/                  Página do celular (index.html, controller.js, controller.css)
+  tv/                          (v0.6.0) Página da TV (index.html, tv.js em ES5, tv.css), embutida no executável
     gamepad-map.js             Normalização de manetes físicas (perfis, calibração, sanitização)
 tests/                         Testes da página do celular (Node + navegador headless)
   src/main.rs                  Entrada do executável
@@ -140,6 +161,7 @@ tests/                         Testes da página do celular (Node + navegador he
   src/controllers.rs           Hub: pareamento, slots, retomada, repasse de entrada
   src/server.rs                Servidor HTTP/WebSocket da rede local
   src/pad_link.rs              (v0.5.6) Modo controle direto do app: cliente do /ws do PC pelo QR Code, sem identidade
+  src/tv.rs                    (v0.6.0) TVs: pedido com código, Aceitar/Recusar, retomada por token, sessão do /tv/ws
   src/stream/                  Transmissão de tela e som (v0.4)
     mod.rs                     StreamService: pares autorizados, transmissão com vários amigos, sair/voltar, comandos
     media.rs                   MediaPipeline: captura + codificação uma vez, trilhas compartilhadas, SendParams
@@ -150,10 +172,15 @@ tests/                         Testes da página do celular (Node + navegador he
     wgc_win.rs                 Janela (Windows Graphics Capture) e lista de janelas
     convert.rs                 BGRA -> NV12 (BT.709, redução 2x)
     encoder_win.rs             H.264 pelo Media Foundation (GPU primeiro, software depois)
-    audio_win.rs               Som do sistema por WASAPI loopback
+    audio_win.rs               Som por WASAPI: loopback do PC inteiro ou (v0.6.0) process loopback de um app; lista de processos
+    audio_target.rs            (v0.6.0) Escolha do som (AudioChoice), validação dos nomes e processo mais alto de um app
+    fmp4.rs                    (v0.6.0) Empacotador fMP4 (init + moof/mdat) e leitura do SPS, para a rota MSE da TV
+    mse.rs                     (v0.6.0) Rota MSE da TV: quadros já codificados + AAC pelo WebSocket, com limite de fila
+    aac_win.rs                 (v0.6.0) Codificador AAC-LC do Media Foundation (só para TVs na rota MSE)
     pacer.rs                   Quadros de áudio de 10 ms alinhados ao relógio
     opus.rs                    Codificador Opus (unsafe-libopus)
     tests.rs                   Sinalização, sair/voltar e o teste de ponta a ponta com dois receptores
+    tests_tv.rs                (v0.6.0) Escolha do som contra a fonte e as regras da TV (só assiste)
 ```
 
 ## Estado gerenciado pelo Tauri
@@ -168,6 +195,7 @@ Registrado em `lib.rs`:
 | Convites | `Arc<PeerService>` | Convites, pedidos pendentes, descoberta e sessão do host (v0.3.0) |
 | Cliente | `Arc<FriendClient>` | Entrada na sala de um amigo (v0.3.0) |
 | Transmissão | `Arc<StreamService>` | Transmissões enviada e recebida (v0.4). Ligado ao `PeerService` e ao `FriendClient` por `set_stream`: cada sessão autenticada se registra com um `LinkGuard` |
+| TVs | `Arc<TvService>` | (v0.6.0) Pedidos, TVs aprovadas e retomadas. Ligado ao `StreamService` (cada TV aprovada se registra com `register_tv`) e ao `LocalServer` (`start_with_tv`) |
 
 Os arquivos `trust.json` e `network.json` ficam em `app_data_dir()` (no Windows, `%APPDATA%\org.playtogetheranywhere.app`). O `TrustStore` é compartilhado entre o host e o cliente.
 
@@ -212,7 +240,11 @@ O `Hub` recebe o backend de controle virtual (`gamepad::default_backend()`): ViG
 | `friend_forget_host` | `publicKey: string` | `boolean` |
 | `stream_snapshot` | nenhum | `StreamSnapshot` (pares, transmissão enviada, transmissão recebida, aviso) |
 | `stream_sources` | nenhum | `SourceList` (`canCaptureWindows`, `windows`) |
-| `stream_start` | `source: { kind: "monitor" }` ou `{ kind: "window", id }`, `linkIds: number[]` | nada, ou erro em texto |
+| `stream_start` | `source: { kind: "monitor" }` ou `{ kind: "window", id }`, `linkIds: number[]`, (v0.6.0) `audio?: AudioChoice` (`{kind:"window"}`, `{kind:"system"}`, `{kind:"app",exe}`, `{kind:"exclude",apps}`) | nada, ou erro em texto |
+| `stream_audio_apps` | nenhum | (v0.6.0) `string[]`: executáveis dos apps com janela aberta |
+| `tv_info` | nenhum | (v0.6.0) `TvInfo` (`urls` para digitar na TV, `snapshot`) |
+| `tv_decide` | `id: number`, `accept: boolean` | (v0.6.0) nada, ou erro (pedido expirou, TVs demais) |
+| `tv_disconnect` | `id: number` | (v0.6.0) `boolean`. Também apaga a retomada da TV |
 | `stream_invite` | `linkId: number` | nada, ou erro em texto |
 | `stream_stop` | nenhum | nada |
 | `stream_viewer_offer` | `sid: number` | `ViewerOffer` (SDP, par, rota, servidores ICE) |
@@ -231,6 +263,8 @@ Evento `native-pad-input` (v0.5.3, só no celular e só com `native_pad_forward(
 
 Evento `relay-input` (v0.5.4, só com `controllers_relay(true)`): payload `{ slot: 1..4, packet: number[16] }`, o pacote já validado de um celular pareado neste aparelho. O player o envia pelo canal `input` como manete `3 + slot`. Desde a v0.5.4, cada `ViewerView` traz também `autoBitrate` (limite automático pela perda da rede dele) e `maxWidth` (largura pedida pela tela dele), e cada `DeviceView` traz `relayed`. `InviteInfo` traz `qrScope` (`full` ou `lan`).
 
+(v0.6.0) Evento `tv-changed`: payload `TvSnapshot` (`pending` com `id`, `name`, `code`, `address`, `route`; `tvs` com `id`, `name`, `address`, `route`, `linkId`). Cada `LinkView` traz `tv` (`"webrtc"`, `"mse"` ou `null`), e `OutgoingView` traz `audio` e `audioNote`.
+
 Evento `peers-changed`: payload `PeersSnapshot`. Evento `friend-status`: payload `FriendStatus` (`phase`, `route`, `host`, `slot`, `message`, `answerCode`).
 
 Evento `controllers-changed`: payload é um `ControllersSnapshot` completo (`slots`, `pairing`, `backend`). É emitido após cada mudança, com o estado do `Hub` já liberado. Um pacote de entrada só dispara o evento quando a origem muda entre toque e manete, ou quando o modo muda entre XInput e D-Input.
@@ -241,7 +275,7 @@ Os tipos TypeScript estão em `src/types.ts` e espelham as structs Rust (campos 
 
 - Escuta em `0.0.0.0` na primeira porta livre de 47800 a 47809. Se todas estiverem ocupadas, usa uma porta escolhida pelo sistema.
 - Roda numa thread própria (`lan-server`) com runtime Tokio de thread única.
-- Rotas: `GET /` (página), `/controller.js`, `/gamepad-map.js`, `/controller.css`, `/tokens.css`, `/health`, `GET /ws` (WebSocket dos celulares) e `GET /peer` (WebSocket do app de um amigo, v0.3.0). Qualquer outro caminho dá 404.
+- Rotas: `GET /` (página), `/controller.js`, `/gamepad-map.js`, `/controller.css`, `/tokens.css`, `/health`, `GET /ws` (WebSocket dos celulares), `GET /peer` (WebSocket do app de um amigo, v0.3.0) e (v0.6.0) `GET /tv`, `/tv.js`, `/tv.css` e `GET /tv/ws` (página e WebSocket da TV). Qualquer outro caminho dá 404.
 - O servidor usa `ConnectInfo` para saber de onde veio a conexão em `/peer`: endereço local ou privado vale como "LAN Direta"; endereço público (porta aberta no roteador) vale como "Internet".
 - A página do controle é embutida no executável com `include_str!`. Mudar `controller/` exige recompilar.
 - `/tokens.css` é o próprio `src/styles/tokens.css` do frontend do PC (`include_str!("../../src/styles/tokens.css")`). Mudar as cores do PC muda as do celular na próxima compilação.
@@ -260,6 +294,8 @@ Detalhes do protocolo em [protocolo.md](protocolo.md). Regras de pareamento e sl
 - (v0.5.4) A oferta comprimida do QR Code do convite é descomprimida com limite de 16 KB (proteção contra "bomba de compressão"). Vídeo, áudio e manetes vão criptografados pelo WebRTC (DTLS-SRTP).
 - O servidor na rede local exige credencial (token do QR, código de 6 dígitos ou chave de retomada) para abrir o WebSocket. A página em si é pública.
 - O tráfego na rede local não é criptografado (HTTP e WebSocket simples). Recomendado só em redes de confiança.
+- (v0.6.0) TV: o `/tv/ws` só aceita a rede local e a mesma origem; a TV só vira destino depois de **Aceitar** no PC, com o código conferido nos dois lados; ela só assiste (sem ofertas, sem parar a transmissão, sem manetes, sem mouse); a retomada usa um token de 256 bits do qual o PC guarda só o hash. Na rota MSE a mídia vai sem criptografia na rede local. Tabela completa em [tv.md](tv.md#segurança).
+- (v0.6.0) Som: os nomes de apps vindos da interface são validados no Rust (só o nome do executável, sem caminho); um app que não abre o *process loopback* deixa a transmissão sem som, nunca com o som do PC inteiro. Veja [som.md](som.md).
 - Mais detalhes em [controles.md](controles.md#segurança).
 
 ## Configuração da janela
